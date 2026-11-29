@@ -16,6 +16,7 @@ from modelforge.datasets.manager import DatasetManager
 from modelforge.evaluation.metrics import EvaluationEngine
 from modelforge.inference.engine import InferenceEngine
 from modelforge.integrations.external import ComposioAdapter, GitHubIntegration
+from modelforge.integrations.huggingface import HuggingFaceCatalog
 from modelforge.integrations.llm_providers import LLMProviderManager
 from modelforge.integrations.mcp import MCPManager
 from modelforge.integrations.plugins import PluginManager
@@ -65,6 +66,7 @@ class ModelForgeCore:
         self.state = SystemStateManager()
         self.confirmations = ConfirmationManager()
         self.secrets = SecretManager(self.home_dir)
+        self.huggingface = HuggingFaceCatalog(self.secrets, self.home_dir, offline_getter=lambda: self.config.is_offline)
         self.audit = AuditLogger(self.home_dir / "security" / "audit.jsonl")
 
         self.db = StorageDatabase(self.home_dir / "storage" / "modelforge.db")

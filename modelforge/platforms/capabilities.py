@@ -24,6 +24,7 @@ class ProbeConfig:
     per_probe_seconds: float = 10.0
     batch_size: int = 1
     context_length: int = 16
+    loop_passes: int = 1
     vocab_size: int = 256
     steps_per_epoch: int = 100
     candidates: tuple[int, ...] = (500_000, 1_000_000, 3_000_000, 8_000_000, 15_000_000, 30_000_000)
@@ -31,6 +32,8 @@ class ProbeConfig:
     def __post_init__(self):
         if not 0 <= self.reserve_fraction < 1 or not 0 < self.total_timeout_seconds <= 60 or not 0 < self.per_probe_seconds <= 60:
             raise ValueError('Invalid reserve or probe timeout')
+        if isinstance(self.loop_passes, bool) or not isinstance(self.loop_passes, int) or not 1 <= self.loop_passes <= 8:
+            raise ValueError('Invalid loop_passes')
         if not 1 <= self.batch_size <= 16 or not 1 <= self.context_length <= 256 or not 32 <= self.vocab_size <= 4096 or not self.steps_per_epoch > 0:
             raise ValueError('Invalid benchmark dimensions')
         if not self.candidates or any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in self.candidates) or tuple(sorted(set(self.candidates))) != self.candidates:
@@ -126,7 +129,7 @@ def _model_spec(target: int, config: ProbeConfig) -> dict[str, Any]:
     d = max(16, int(round(root/4))*4)
     return {'architecture':'tiny_transformer', 'vocab_size':v, 'd_model':d, 'n_layers':2,
             'n_heads':4, 'context_length':config.context_length, 'dropout':0.0,
-            'norm_type':'rmsnorm','positional_encoding':'sinusoidal'}
+            'norm_type':'rmsnorm','positional_encoding':'sinusoidal', 'loop_passes':config.loop_passes}
 
 
 def _param_count(spec: dict[str, Any]) -> int:

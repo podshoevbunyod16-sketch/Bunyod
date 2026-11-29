@@ -228,6 +228,7 @@ class _ModelForgeShellState extends State<ModelForgeShell> {
   final _purposeCtrl = TextEditingController();
   final _dataCtrl = TextEditingController();
   String _quickStatus = '';
+  String _deviceStatus = '';
   final _localPromptCtrl = TextEditingController();
   String _localAnswer = '';
   static const _offlineChannel = MethodChannel('ai.modelforge/offline');
@@ -246,6 +247,7 @@ class _ModelForgeShellState extends State<ModelForgeShell> {
     if (widget.autoConnectOnStart && !Platform.isAndroid) {
       _bootstrapConnection();
     }
+    if (Platform.isAndroid) _detectAndroidDevice();
   }
 
   @override
@@ -498,8 +500,9 @@ class _ModelForgeShellState extends State<ModelForgeShell> {
           Text('Создайте свою модель', style: theme.textTheme.headlineSmall),
           const SizedBox(height: 8),
           Text('Расскажите, для чего она нужна, и добавьте текст. '
-              'Параметры небольшой модели подберутся автоматически.',
+              'На ПК модель выбирается после пробного шага; на Android пока действует прежний ограниченный подбор.',
               style: theme.textTheme.bodyMedium),
+          if (_deviceStatus.isNotEmpty) SelectableText(_deviceStatus, style: theme.textTheme.bodySmall),
           const SizedBox(height: 16),
           if (!_backendConnected && !Platform.isAndroid) ...[
             Text('Вычислительное ядро не подключено. На Android этой версии '
@@ -525,7 +528,7 @@ class _ModelForgeShellState extends State<ModelForgeShell> {
             ),
           ),
           Text(Platform.isAndroid
-              ? 'Обучение на устройстве без сети. Новая модель заменит предыдущую. Назначение — только описание. Не закрывайте приложение.'
+              ? 'Обучение без сети: прежний ограниченный подбор, без пробного замера. Новая модель заменит предыдущую; дообучение пока недоступно.'
               : 'Используйте данные, на которые у вас есть права. Текст отправляется подключённому ядру.',
               style: theme.textTheme.bodySmall),
           const SizedBox(height: 14),
@@ -581,6 +584,19 @@ class _ModelForgeShellState extends State<ModelForgeShell> {
     );
   }
 
+  Future<void> _detectAndroidDevice() async {
+    try {
+      final raw = await _offlineChannel.invokeMethod<String>('device_info', '{}');
+      final data = jsonDecode(raw!) as Map<String, dynamic>;
+      if (mounted) setState(() => _deviceStatus =
+        'Устройство: ${data['manufacturer']} ${data['model']} (${data['architecture']}). '
+        'Доступная системная память: ${(data['available_ram_bytes'] as num) ~/ (1024 * 1024)} МиБ. '
+        'Это не лимит приложения; проверенный автоматический подбор на Android пока недоступен.');
+    } catch (_) {
+      if (mounted) setState(() => _deviceStatus = 'Не удалось определить устройство; автоматический подбор не подтверждён.');
+    }
+  }
+
   Future<void> _generateLocal() async {
     await _runGuarded('Генерация на устройстве', () async {
       final response = await _offlineChannel.invokeMethod<String>('generate', jsonEncode({
@@ -610,6 +626,7 @@ class _ModelForgeShellState extends State<ModelForgeShell> {
         return;
       }
       final projectId = await _ensureProjectId();
+      if (mounted) setState(() => _quickStatus = 'Измеряем устройство и пробуем обучение модели…');
       final created = await _api.postJson('/api/v1/models/automatic', {
         'project_id': projectId, 'purpose': _purposeCtrl.text.trim(),
         'text': _dataCtrl.text, 'target_weight_mb': _targetWeightMb,

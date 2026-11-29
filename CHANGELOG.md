@@ -19,3 +19,13 @@
 
 - Added bounded CPU matmul and isolated real NumPy AdamW step probes, with approximate memory budgeting, RSS tracking, and candidate results; exposed via CLI, API, core, builder and training engine.
 - Added psutil as a base dependency. Legacy fixed limits remain in force pending a safe, verified migration; Android probing fails closed until an application memory limit is available. See `docs/CAPABILITIES.md` for safety limitations and measured results.
+
+### Hugging Face catalog and fit estimates
+
+- Added read-only Hub search/model metadata, memory-only fit estimates using saved doctor reports, and explicitly confirmed, size-limited downloads. No repository code is executed.
+- Added CLI and API endpoints and secret-manager integration. HF inference and fine-tuning are not implemented; live HF network access was not tested in this environment.
+
+### On-device automatic model selection
+
+- Desktop automatic creation now selects from isolated measured training steps, including the requested loop count. Added an on-demand device recommendations API/CLI; external HF results remain estimates only.
+- Android shows measured device information but does not yet have a verified isolated selection probe or on-device fine-tuning. Agent model binding and HF inference/training remain unimplemented.

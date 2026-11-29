@@ -154,6 +154,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--capabilities", action="store_true", help="Run bounded hardware and training-step probes")
     p_doc.add_argument("--output", default="", help="JSON report path (default: application home/capabilities.json)")
 
+    p_hf = sub.add_parser("hf", help="Hugging Face catalog (read-only unless download confirmed)")
+    hf_sub = p_hf.add_subparsers(dest="hf_cmd", required=True)
+    hf_sub.add_parser("set-token", help="Store optional token securely via interactive prompt")
+    hf_search = hf_sub.add_parser("search")
+    hf_search.add_argument("query")
+    hf_search.add_argument("--language", action="append", default=[])
+    hf_search.add_argument("--tag", action="append", default=[])
+    hf_search.add_argument("--limit", type=int, default=10)
+    for name in ("info", "fit", "download"):
+        p = hf_sub.add_parser(name)
+        p.add_argument("repo_id")
+        if name == "download":
+            p.add_argument("--max-bytes", type=int, required=True)
+            p.add_argument("--confirm", action="store_true", help="Explicitly confirm download")
+            p.add_argument("--confirm-missing-license", action="store_true", help="Separately confirm unspecified license")
+
+    p_recommend = sub.add_parser("recommend", help="Measure this device and suggest local candidates")
+    p_recommend.add_argument("--purpose", choices=("model", "agent"), default="model")
+    p_recommend.add_argument("--hf-query", default=None, help="Also search the Hugging Face catalog (network)")
+
     # modelforge export
     p_exp = sub.add_parser("export", help="Export a model to gguf, safetensors, pt, json, or yaml")
     p_exp.add_argument("--model", required=True, help="Model ID")
@@ -195,6 +215,41 @@ def main(argv: Optional[List[str]] = None) -> int:
                 as_json=args.json,
             )
             return 0
+
+        if args.command == "hf":
+            from modelforge.integrations.huggingface import HuggingFaceError
+            from modelforge.registry.fit import assess_models, load_capabilities, CapabilitiesRequired
+            try:
+                if args.hf_cmd == "set-token":
+                    import getpass
+                    token = getpass.getpass("Hugging Face token (input hidden): ")
+                    core.secrets.set_secret("huggingface_token", token)
+                    _print_output({"stored": True, "backend": core.secrets.storage_backend}, as_json=True)
+                    return 0
+                if args.hf_cmd == "search":
+                    report = load_capabilities(core.home_dir)
+                    result = assess_models(core.huggingface.search(args.query, args.language, args.tag, args.limit), report)
+                elif args.hf_cmd == "info":
+                    result = core.huggingface.info(args.repo_id)
+                elif args.hf_cmd == "fit":
+                    report = load_capabilities(core.home_dir)
+                    result = assess_models([core.huggingface.info(args.repo_id)], report)
+                else:
+                    result = core.huggingface.download(args.repo_id, confirmed=args.confirm, confirm_missing_license=args.confirm_missing_license, max_bytes=args.max_bytes)
+                _print_output(result, as_json=True)
+                return 0
+            except (HuggingFaceError, CapabilitiesRequired, ValueError) as exc:
+                print(core.secrets.redact(str(exc)), file=sys.stderr)
+                return 1
+
+        if args.command == "recommend":
+            from modelforge.model_builder.device_selection import recommendations
+            try:
+                _print_output(recommendations(core, purpose=args.purpose, hf_query=args.hf_query), as_json=True)
+                return 0
+            except ValueError as exc:
+                print(core.secrets.redact(str(exc)), file=sys.stderr)
+                return 1
 
         if args.command == "doctor":
             if args.capabilities:

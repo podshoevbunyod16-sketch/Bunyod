@@ -6,10 +6,11 @@ import asyncio
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
+from urllib.parse import urlsplit
 
 from modelforge.agents.runtime import AgentSpec
 from modelforge.backend.web_ui import WEB_STUDIO_HTML
@@ -19,6 +20,17 @@ from modelforge.model_builder.builder import ModelSpec
 from modelforge.security.permissions import ConfirmationRequiredError, PermissionDeniedError
 from modelforge.security.sandbox import WorkspaceSandboxError
 from modelforge.training.engine import TrainingRunConfig
+
+
+class DeviceRecommendationsReq(BaseModel):
+    purpose: str = "model"
+    hf_query: Optional[str] = None
+
+
+class HFDownloadReq(BaseModel):
+    confirmed: StrictBool = False
+    confirm_missing_license: StrictBool = False
+    max_bytes: int = Field(gt=0, strict=True)
 
 
 class CreateProjectReq(BaseModel):
@@ -228,6 +240,63 @@ def create_app(core: Optional[ModelForgeCore] = None, home_dir: Optional[Path] =
         # FastAPI runs synchronous endpoints in its threadpool: the probe can take time.
         return mf.capabilities()
 
+    # Explicit network operations; never execute downloaded repository content.
+    from modelforge.integrations.huggingface import HuggingFaceError
+    from modelforge.registry.fit import assess_models, load_capabilities, CapabilitiesRequired
+
+    @app.exception_handler(HuggingFaceError)
+    async def _hf_error(_, exc: HuggingFaceError):
+        return JSONResponse(status_code=502, content={"error": "huggingface_error", "detail": mf.secrets.redact(str(exc))})
+
+    @app.exception_handler(CapabilitiesRequired)
+    async def _hf_capabilities_error(_, exc: CapabilitiesRequired):
+        return JSONResponse(status_code=409, content={"error": "capabilities_required", "detail": str(exc)})
+
+    @app.get("/api/v1/hf/search")
+    def hf_search(q: str = "", language: List[str] = Query(default=[]), tag: List[str] = Query(default=[]), limit: int = 10):
+        report = load_capabilities(mf.home_dir)
+        try:
+            return assess_models(mf.huggingface.search(q, language, tag, limit), report)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.get("/api/v1/hf/models/{repo_id:path}")
+    def hf_info(repo_id: str):
+        try:
+            return mf.huggingface.info(repo_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.get("/api/v1/hf/fit/{repo_id:path}")
+    def hf_fit(repo_id: str):
+        report = load_capabilities(mf.home_dir)
+        try:
+            return assess_models([mf.huggingface.info(repo_id)], report)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.post("/api/v1/hf/download/{repo_id:path}")
+    def hf_download(repo_id: str, req: HFDownloadReq, request: Request):
+        origin = request.headers.get("origin")
+        if origin:
+            parsed = urlsplit(origin)
+            if parsed.scheme not in ("http", "https") or parsed.netloc.lower() != request.headers.get("host", "").lower():
+                raise HTTPException(status_code=403, detail="Cross-origin download confirmation is not allowed")
+        if req.confirmed is not True:
+            raise HTTPException(status_code=400, detail="Explicit download confirmation is required")
+        try:
+            return mf.huggingface.download(repo_id, confirmed=req.confirmed, confirm_missing_license=req.confirm_missing_license, max_bytes=req.max_bytes)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.post("/api/v1/system/recommendations")
+    def device_recommendations(req: DeviceRecommendationsReq):
+        from modelforge.model_builder.device_selection import recommendations
+        try:
+            return recommendations(mf, purpose=req.purpose, hf_query=req.hf_query)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+
     @app.get("/api/v1/doctor")
     async def doctor() -> Dict[str, Any]:
         return mf.doctor()
@@ -320,9 +389,8 @@ def create_app(core: Optional[ModelForgeCore] = None, home_dir: Optional[Path] =
         return mf.models.get_model(model_id)
 
     @app.post("/api/v1/models/automatic")
-    async def create_automatic_model(req: AutomaticModelReq) -> Dict[str, Any]:
-        from dataclasses import asdict
-        from modelforge.model_builder.automatic import plan_model
+    def create_automatic_model(req: AutomaticModelReq) -> Dict[str, Any]:
+        from modelforge.model_builder.device_selection import probe_for_model, select_measured_model
         from modelforge.tokenizers.tokenizer import train_tokenizer
 
         if not req.text.strip() or not req.purpose.strip():
@@ -335,15 +403,17 @@ def create_app(core: Optional[ModelForgeCore] = None, home_dir: Optional[Path] =
             )
             train_texts = mf.datasets.load_splits(dataset["id"])["train"]
             tokenizer = train_tokenizer(train_texts, tokenizer_type="char", vocab_size=320)
-            plan = plan_model(req.target_weight_mb, req.loop_passes, tokenizer.vocab_size, mf.platform_info)
+            report = probe_for_model(mf.home_dir, mf.platform_info, vocab_size=tokenizer.vocab_size,
+                                     loop_passes=req.loop_passes, target_weight_mb=req.target_weight_mb)
+            plan = select_measured_model(report, req.target_weight_mb, tokenizer.vocab_size, req.loop_passes, mf.platform_info)
             model = mf.models.create_model(
-                req.project_id, plan.spec, corpus_texts=train_texts,
+                req.project_id, plan['spec'], corpus_texts=train_texts,
                 provenance={"source": "automatic", "purpose": req.purpose},
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        result = asdict(plan)
-        result["spec"] = plan.spec.model_dump()
+        result = dict(plan)
+        result["spec"] = plan['spec'].model_dump()
         return {"model": model, "dataset": dataset, "plan": result}
 
     @app.post("/api/v1/models/from-prompt")

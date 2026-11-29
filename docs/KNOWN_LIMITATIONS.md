@@ -57,3 +57,12 @@ x86_64-эмулятор в CI. На физическом ARM-смартфоне 
 ## Capability probe
 
 See [CAPABILITIES.md](CAPABILITIES.md). Android application memory limits are not integrated, so Android probing is disabled; a physical phone and thermal behaviour have not been verified. RSS polling is not an enforceable hard memory limit, cgroup v1 and nonstandard mounts are not covered, and measured maxima do not replace the legacy static builder/training limits. Frozen builds cannot run the subprocess probe. A single synthetic step is not full training.
+
+## Hugging Face catalog
+
+See [HUGGINGFACE.md](HUGGINGFACE.md). HF inference and fine-tuning are not implemented. Fit is an optimistic FP32 memory estimate, not a test or upper bound. Real HF API and CDN compatibility were not tested in this restricted environment; the offline test fixtures are synthetic, not recordings. Sizes may be unavailable; download then fails closed. Download limits are per request, and the API needs deployment-level authentication if exposed beyond a trusted host.
+Downloaded HF files are not yet verified against cryptographic LFS hashes; only declared sizes and immutable revision are checked.
+
+## Automatic selection
+
+See [AUTOMATIC_DEVICE_SELECTION.md](AUTOMATIC_DEVICE_SELECTION.md). Desktop probe is one synthetic training step, not a guarantee. Android app selection still uses the prior static workflow; native memory limits and in-app isolated probing have not been verified. Agent model binding, mobile fine-tuning, and HF inference/fine-tuning are not implemented. A physical device, Windows/macOS, and the Android UI change were not tested.

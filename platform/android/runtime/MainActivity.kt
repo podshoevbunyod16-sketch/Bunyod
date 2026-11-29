@@ -4,6 +4,9 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.Build
+import android.os.Debug
+import org.json.JSONObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import io.flutter.embedding.android.FlutterActivity
@@ -19,6 +22,25 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ai.modelforge/offline")
             .setMethodCallHandler { call, result ->
+                if (call.method == "device_info") {
+                    val manager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                    val memory = ActivityManager.MemoryInfo()
+                    manager.getMemoryInfo(memory)
+                    val data = JSONObject()
+                        .put("platform", "android")
+                        .put("manufacturer", Build.MANUFACTURER)
+                        .put("model", Build.MODEL)
+                        .put("architecture", Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown")
+                        .put("cpu_count", Runtime.getRuntime().availableProcessors())
+                        .put("total_ram_bytes", memory.totalMem)
+                        .put("available_ram_bytes", memory.availMem)
+                        .put("java_heap_class_mb", manager.memoryClass)
+                        .put("process_pss_kb", Debug.getPss())
+                        .put("measurement_note", "ActivityManager system RAM and managed heap class; not a native process memory limit")
+                        .put("automatic_fit", "unavailable: app memory limit and isolated training probe not verified")
+                    result.success(data.toString())
+                    return@setMethodCallHandler
+                }
                 if (call.method != "train" && call.method != "generate") {
                     result.notImplemented()
                     return@setMethodCallHandler
