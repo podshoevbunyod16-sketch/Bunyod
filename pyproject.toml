@@ -39,6 +39,7 @@ server = [
     "websockets>=12.0",
     "psutil>=5.9",
     "safetensors>=0.4",
+    "pypdf>=5,<8",
 ]
 full = [
     "fastapi>=0.110",
@@ -47,7 +48,9 @@ full = [
     "websockets>=12.0",
     "psutil>=5.9",
     "safetensors>=0.4",
+    "pypdf>=5,<8",
 ]
+pdf = ["pypdf>=5,<8"]
 torch = [
     "torch>=2.2",
 ]
@@ -56,6 +59,14 @@ hf-training = [
     "numpy>=1.26,<2",
     "transformers>=4.40,<4.45",
     "safetensors>=0.4",
+]
+hf-lora = [
+    "torch>=2.2,<2.3",
+    "numpy>=1.26,<2",
+    "transformers>=4.40,<4.45",
+    "safetensors>=0.4",
+    "peft>=0.12,<0.13",
+    "accelerate>=0.34,<0.35",
 ]
 dev = [
     "pytest>=8.0",

@@ -132,6 +132,34 @@ class HuggingFaceCatalog:
                 'parameters': (data.get('safetensors') or {}).get('total') if isinstance(data.get('safetensors'), dict) else None,
                 'source': 'Hugging Face API', 'trust_remote_code': False}
 
+    def search_datasets(self, query, limit=10):
+        """Discover dataset cards only; no automatic download or rights inference."""
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError('A dataset search topic is required')
+        if type(limit) is not int or not 1 <= limit <= 30:
+            raise ValueError('limit must be between 1 and 30')
+        data = self._json('/api/datasets', {'search': query, 'limit': limit})
+        if not isinstance(data, list):
+            raise HuggingFaceError('Unexpected Hugging Face dataset search response')
+        results = []
+        for item in data:
+            if not isinstance(item, dict) or not isinstance(item.get('id'), str):
+                continue
+            repo_id = _repo(item['id'])
+            card = self._json('/api/datasets/' + quote(repo_id, safe='/'))
+            if not isinstance(card, dict):
+                raise HuggingFaceError('Unexpected Hugging Face dataset metadata')
+            card_data = card.get('cardData') if isinstance(card.get('cardData'), dict) else {}
+            tags = card.get('tags') if isinstance(card.get('tags'), list) else []
+            license_value = card_data.get('license') or next((tag[8:] for tag in tags if isinstance(tag, str) and tag.startswith('license:')), None)
+            if not isinstance(license_value, str) or not license_value.strip() or license_value.strip().lower() in ('other', 'unknown', 'none', 'unspecified'):
+                license_value = None
+            results.append({'repo_id': repo_id, 'revision': card.get('sha'), 'license': license_value,
+                            'license_display': license_value or 'license not specified',
+                            'gated': card.get('gated'), 'private': card.get('private'),
+                            'source': 'Hugging Face dataset API', 'url': BASE + '/datasets/' + quote(repo_id, safe='/')})
+        return results
+
     def download(self, repo_id, *, confirmed=False, confirm_missing_license=False, max_bytes=None):
         if confirmed is not True:
             raise HuggingFaceError('Explicit download confirmation is required')
@@ -184,4 +212,4 @@ class HuggingFaceCatalog:
                     raise HuggingFaceError('Downloaded size differs from Hugging Face metadata')
             os.rename(staging, destination)
         return {'repo_id': repo_id, 'revision': revision, 'license': info['license_display'], 'bytes': transferred,
-                'path': str(destination), 'trust_remote_code': False, 'executed': False}
+                'path': str(destination), 'download_name': destination.name, 'trust_remote_code': False, 'executed': False}

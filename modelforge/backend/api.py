@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -36,6 +38,9 @@ class HFFinetuneReq(BaseModel):
     context_length: int = Field(default=64, ge=2, le=4096)
     learning_rate: float = Field(default=0.00005, gt=0, le=1, allow_inf_nan=False)
     seed: int = Field(default=42, ge=0, lt=2**32)
+    method: Literal["full", "lora"] = "full"
+    lora_rank: int = Field(default=4, ge=1, le=64, strict=True)
+    backend: Literal["peft", "unsloth"] = "peft"  # Legacy clients keep existing behavior.
 
 
 class HFDownloadReq(BaseModel):
@@ -108,6 +113,11 @@ class GenerateReq(BaseModel):
     top_p: float = 0.92
     repetition_penalty: float = 1.15
     seed: int = 42
+    quantization: Literal["none", "mf-int8"] = "none"
+
+
+class QuantizationEvalReq(BaseModel):
+    dataset_id: str
 
 
 class ExportReq(BaseModel):
@@ -120,6 +130,24 @@ class DatasetIngestReq(BaseModel):
     content: str
     format: str = "txt"
     license: str = "MIT"
+
+
+class DatasetPDFReq(BaseModel):
+    project_id: str
+    name: str
+    content_base64: str = Field(max_length=14 * 1024 * 1024)
+    license: str = "unspecified"
+    rights_confirmed: StrictBool = False
+    seed: int = Field(default=42, ge=0, lt=2**32, strict=True)
+
+
+class DatasetVersionReq(BaseModel):
+    content: str
+    format: str = "txt"
+    name: Optional[str] = None
+    source: str = "inline"
+    license: str = "unspecified"
+    rights_confirmed: StrictBool = False
 
 
 class AgentPromptReq(BaseModel):
@@ -271,6 +299,27 @@ def create_app(core: Optional[ModelForgeCore] = None, home_dir: Optional[Path] =
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
 
+    @app.get("/api/v1/hf/unsloth/status")
+    def unsloth_status():
+        from modelforge.integrations.huggingface.unsloth_status import status
+        return status()
+
+    @app.get("/api/v1/hf/datasets/search")
+    def hf_dataset_search(q: str, limit: int = 10):
+        try:
+            return {"datasets": mf.huggingface.search_datasets(q, limit),
+                    "warning": "Discovery only: verify each license and source before use; no dataset was downloaded or used for training."}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.get("/api/v1/hf/catalog")
+    def hf_catalog(q: str = "", limit: int = 10):
+        try:
+            return {"models": mf.huggingface.search(q, limit=limit),
+                    "warning": "Catalog results are not a compatibility or memory-fit guarantee."}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
     @app.get("/api/v1/hf/models/{repo_id:path}")
     def hf_info(repo_id: str):
         try:
@@ -314,8 +363,10 @@ def create_app(core: Optional[ModelForgeCore] = None, home_dir: Optional[Path] =
         origin = request.headers.get("origin")
         if origin and (urlsplit(origin).scheme not in ("http", "https") or urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()):
             raise HTTPException(status_code=403, detail="Cross-origin training request is not allowed")
+        if req.backend == "unsloth":
+            raise HTTPException(status_code=501, detail="Unsloth training integration is not implemented; PEFT will not be substituted")
         try:
-            return finetune(mf, **req.model_dump())
+            return finetune(mf, **req.model_dump(exclude={"backend"}))
         except (HFFinetuneError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=mf.secrets.redact(str(exc))) from None
 
@@ -327,11 +378,18 @@ def create_app(core: Optional[ModelForgeCore] = None, home_dir: Optional[Path] =
             raise HTTPException(status_code=403, detail="Cross-origin training request is not allowed")
         if not req.license_confirmed:
             raise HTTPException(status_code=400, detail="Explicit license confirmation is required")
-        dataset = mf.datasets.get_dataset(req.dataset_id)
+        if req.backend == "unsloth":
+            raise HTTPException(status_code=501, detail="Unsloth training integration is not implemented; PEFT will not be substituted")
+        try:
+            dataset = mf.datasets.get_dataset(req.dataset_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Dataset not found") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=mf.secrets.redact(str(exc))) from None
         def job(ctx):
             ctx.check_cancelled()
             ctx.report("training", 0.0, "HF training started; intermediate progress is unavailable")
-            result = finetune(mf, **req.model_dump(), cancel_event=ctx.cancel_event)
+            result = finetune(mf, **req.model_dump(exclude={"backend"}), cancel_event=ctx.cancel_event)
             if result.get("reason") == "cancelled by user":
                 raise InterruptedError("HF training cancelled; run record: " + result['run_path'])
             if result.get("status") != "completed":
@@ -423,6 +481,42 @@ def create_app(core: Optional[ModelForgeCore] = None, home_dir: Optional[Path] =
             license_name=req.license,
         )
 
+    @app.post("/api/v1/datasets/pdf")
+    def ingest_pdf(req: DatasetPDFReq, request: Request) -> Dict[str, Any]:
+        origin = request.headers.get("origin")
+        if origin and (urlsplit(origin).scheme not in ("http", "https") or urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()):
+            raise HTTPException(status_code=403, detail="Cross-origin dataset request is not allowed")
+        if not req.rights_confirmed:
+            raise HTTPException(status_code=400, detail="Confirm rights to use the PDF")
+        try:
+            data = base64.b64decode(req.content_base64, validate=True)
+            return mf.datasets.ingest_dataset(req.project_id, req.name, data, fmt="pdf",
+                source_path="user-supplied PDF", license_name=req.license, seed=req.seed)
+        except (binascii.Error, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=mf.secrets.redact(str(exc))) from None
+
+    @app.post("/api/v1/datasets/{dataset_id}/versions")
+    def append_dataset_version(dataset_id: str, req: DatasetVersionReq, request: Request) -> Dict[str, Any]:
+        origin = request.headers.get("origin")
+        if origin and (urlsplit(origin).scheme not in ("http", "https") or urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()):
+            raise HTTPException(status_code=403, detail="Cross-origin dataset request is not allowed")
+        try:
+            return mf.datasets.append_training_version(dataset_id, req.content, fmt=req.format,
+                name=req.name, source=req.source, license_name=req.license, rights_confirmed=req.rights_confirmed)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Dataset not found") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=mf.secrets.redact(str(exc))) from None
+
+    @app.get("/api/v1/datasets/{dataset_id}/lineage")
+    def dataset_lineage(dataset_id: str) -> Dict[str, Any]:
+        try:
+            return {"versions": mf.datasets.version_lineage(dataset_id)}
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Dataset or ancestor not found") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=mf.secrets.redact(str(exc))) from None
+
     # --- Models ---
     @app.get("/api/v1/models")
     async def list_models(project_id: str = "") -> Dict[str, Any]:
@@ -488,6 +582,19 @@ def create_app(core: Optional[ModelForgeCore] = None, home_dir: Optional[Path] =
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post("/api/v1/models/{model_id}/quantization/evaluate")
+    def evaluate_int8(model_id: str, req: QuantizationEvalReq, request: Request) -> Dict[str, Any]:
+        from modelforge.evaluation.quantization import compare_int8
+        origin = request.headers.get("origin")
+        if origin and (urlsplit(origin).scheme not in ("http", "https") or urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()):
+            raise HTTPException(status_code=403, detail="Cross-origin evaluation request is not allowed")
+        try:
+            return compare_int8(mf, model_id, req.dataset_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Model or dataset not found") from None
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=mf.secrets.redact(str(exc))) from None
+
     @app.post("/api/v1/models/{model_id}/evaluate")
     async def evaluate_model(model_id: str, dataset_id: str = "") -> Dict[str, Any]:
         return mf.evaluation.evaluate_model(model_id, dataset_id=dataset_id)
@@ -550,7 +657,17 @@ def create_app(core: Optional[ModelForgeCore] = None, home_dir: Optional[Path] =
             repetition_penalty=req.repetition_penalty,
             seed=req.seed,
         )
-        out = mf.inference.generate(model_id=req.model_id, prompt=req.prompt, config=cfg)
+        checkpoint_path = ""
+        if req.quantization == "mf-int8":
+            # Look up the model before constructing any artifact path from its ID.
+            model = mf.models.get_model(req.model_id)
+            checkpoint_path = str(mf.artifacts.exports_dir / model["id"] / f"{model['id']}-int8.safetensors")
+        try:
+            out = mf.inference.generate(model_id=req.model_id, prompt=req.prompt, config=cfg, checkpoint_path=checkpoint_path)
+        except (ValueError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=400, detail=mf.secrets.redact(str(exc))) from None
+        if req.quantization == "mf-int8":
+            out["quantization"] = "mf-int8 (dequantized to float32)"
         mf.state.increment("inferences_run")
         return out
 

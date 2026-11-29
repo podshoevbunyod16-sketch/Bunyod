@@ -100,9 +100,20 @@ class InferenceEngine:
         cfg = config or GenerationConfig()
         info = self._models.get_model(model_id)
         ckpt = checkpoint_path or info["latest_checkpoint"]
-        loaded = load_checkpoint(ckpt)
+        if checkpoint_path and Path(checkpoint_path).suffix == ".safetensors":
+            import hashlib
+            from modelforge.inference.int8 import load_int8
+            loaded = load_int8(checkpoint_path)
+            meta = loaded["metadata"]
+            tok_path = Path(info["tokenizer_path"])
+            if (meta.get("source_model_id") != model_id or loaded["spec"] != info["spec"] or
+                not meta.get("tokenizer_sha256") or
+                hashlib.sha256(tok_path.read_bytes()).hexdigest() != meta["tokenizer_sha256"]):
+                raise ValueError("INT8 artifact does not match model and tokenizer")
+        else:
+            loaded = load_checkpoint(ckpt)
+            tok_path = Path(loaded["tokenizer_path"] or info["tokenizer_path"])
         model = loaded["model"]
-        tok_path = Path(loaded["tokenizer_path"] or info["tokenizer_path"])
         tokenizer = load_tokenizer(tok_path)
 
         rng = np.random.default_rng(cfg.seed)

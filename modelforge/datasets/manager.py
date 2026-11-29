@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from collections import Counter
 import hashlib
 import io
 import json
@@ -53,6 +54,9 @@ class DatasetManager:
 
     @staticmethod
     def _parse_raw_bytes(raw: bytes, fmt: str) -> tuple[bool, List[str]]:
+        fmt_low = fmt.lower().lstrip(".")
+        if fmt_low == "pdf":
+            return True, DatasetManager._parse_pdf(raw)
         try:
             text = raw.decode("utf-8")
             valid_utf8 = True
@@ -103,7 +107,46 @@ class DatasetManager:
                 val = row.get("text") or row.get("content") or " | ".join(f"{k}: {v}" for k, v in row.items() if v)
                 out_csv.append(str(val))
             return valid_utf8, out_csv
-        raise ValueError(f"Unsupported dataset format '{fmt}'. Supported: txt, md, json, jsonl, csv.")
+        raise ValueError(f"Unsupported dataset format '{fmt}'. Supported: txt, md, json, jsonl, csv, pdf.")
+
+    @staticmethod
+    def _parse_pdf(raw: bytes) -> List[str]:
+        """Extract bounded text from an explicitly supplied PDF; no OCR or network."""
+        if not raw.startswith(b"%PDF-"):
+            raise ValueError("Not a PDF file")
+        if len(raw) > 10 * 1024 * 1024:
+            raise ValueError("PDF exceeds the 10 MiB input limit")
+        try:
+            from pypdf import PdfReader
+        except ImportError as exc:
+            raise ValueError("PDF support requires pypdf; install modelforge-ai[pdf]") from exc
+        try:
+            reader = PdfReader(io.BytesIO(raw), strict=True)
+            if reader.is_encrypted:
+                raise ValueError("Encrypted PDFs are not supported")
+            if len(reader.pages) > 100:
+                raise ValueError("PDF exceeds the 100 page limit")
+            records: List[str] = []
+            characters = 0
+            for page_number, page in enumerate(reader.pages, start=1):
+                text = page.extract_text() or ""
+                if not text.strip():
+                    raise ValueError(f"PDF page {page_number} has no extractable text; OCR or page removal is required")
+                characters += len(text)
+                if characters > 2_000_000:
+                    raise ValueError("PDF extracted text exceeds the 2 million character limit")
+                # Split long pages into disjoint chunks, retaining page boundaries.
+                for i in range(0, len(text), 2048):
+                    part = text[i:i + 2048].strip()
+                    if part:
+                        records.append(part)
+            if not records:
+                raise ValueError("PDF has no extractable text; scanned PDFs require OCR")
+            return records
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError("PDF could not be parsed safely") from exc
 
     def ingest_dataset(
         self,
@@ -117,6 +160,9 @@ class DatasetManager:
         split_ratios: tuple[float, float, float] = (0.8, 0.1, 0.1),
         seed: int = 42,
         tags: Optional[List[str]] = None,
+        *,
+        _fixed_splits: Optional[Dict[str, List[str]]] = None,
+        _lineage: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         raw_bytes = raw_content.encode("utf-8") if isinstance(raw_content, str) else raw_content
         valid_utf8, raw_records = self._parse_raw_bytes(raw_bytes, fmt)
@@ -162,6 +208,13 @@ class DatasetManager:
             train_recs, val_recs, test_recs = [shuffled[0]], [shuffled[1]], []
         else:
             train_recs, val_recs, test_recs = shuffled, [], []
+
+        if _fixed_splits is not None:
+            self.validate_training_splits(_fixed_splits)
+            fixed_records = [record for key in ("train", "val", "test") for record in _fixed_splits[key]]
+            if Counter(fixed_records) != Counter(deduped):
+                raise ValueError("Fixed split records do not match dataset content")
+            train_recs, val_recs, test_recs = (list(_fixed_splits[key]) for key in ("train", "val", "test"))
 
         # Check leakage across splits using normalized record fingerprints
         train_set = {_normalize_record(x) for x in train_recs}
@@ -217,6 +270,13 @@ class DatasetManager:
             "transformations": ["parse", "strip", "remove_empty", "deduplicate_normalized" if deduplicate else "retain_duplicates", "seeded_record_split"],
             "note": "Unsigned provenance; hashes detect accidental changes, not malicious changes to the manifest.",
         }
+        if fmt.lower().lstrip(".") == "pdf":
+            provenance["transformations"] = ["pdf_text_extraction", "disjoint_page_chunks_2048_chars", "strip", "remove_empty", "deduplicate_normalized" if deduplicate else "retain_duplicates", "seeded_record_split"]
+        if _lineage is not None:
+            provenance["lineage"] = _lineage
+            provenance["transformations"] = ["preserve_parent_splits", "append_new_train_records"]
+            provenance["split_ratios"] = None
+            provenance["seed"] = None
         provenance_bytes = (json.dumps(provenance, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         (stored_dir / "provenance.json").write_bytes(provenance_bytes)
         validation = report.to_dict()
@@ -275,6 +335,82 @@ class DatasetManager:
             license_name=license_name,
             seed=seed,
         )
+
+    def append_training_version(
+        self, parent_id: str, raw_content: bytes | str, *, fmt: str = "txt",
+        name: Optional[str] = None, source: str = "inline", license_name: str = "unspecified",
+        rights_confirmed: bool = False,
+    ) -> Dict[str, Any]:
+        """Create a branched dataset snapshot; hold out parent validation and test unchanged."""
+        if rights_confirmed is not True:
+            raise ValueError("Confirm rights to use the appended data")
+        parent = self.get_dataset(parent_id)
+        splits = self.load_splits(parent_id)
+        self.validate_training_splits(splits)
+        split_file = Path(parent["stored_path"]).parent / "splits.json"
+        split_bytes = split_file.read_bytes()
+        split_sha = hashlib.sha256(split_bytes).hexdigest()
+        manifest = parent.get("provenance")
+        if (manifest and manifest.get("split_sha256") != split_sha) or json.loads(split_bytes) != splits:
+            raise ValueError("Parent split changed during snapshot")
+        clean_bytes = Path(parent["stored_path"]).read_bytes()
+        if hashlib.sha256(clean_bytes).hexdigest() != parent["sha256"]:
+            raise ValueError("Parent content integrity check failed")
+        parent_records = [json.loads(line)["text"] for line in clean_bytes.splitlines() if line.strip()]
+        if Counter(parent_records) != Counter(record for key in ("train", "val", "test") for record in splits[key]):
+            raise ValueError("Parent split records do not match parent content")
+        delta = raw_content.encode("utf-8") if isinstance(raw_content, str) else raw_content
+        valid_utf8, parsed = self._parse_raw_bytes(delta, fmt)
+        if not valid_utf8:
+            raise ValueError("Appended data must be valid UTF-8")
+        additions = [record.strip() for record in parsed if record.strip()]
+        if not additions:
+            raise ValueError("Appended data contains no records")
+        existing = {_normalize_record(record) for record in parent_records}
+        for record in additions:
+            normalized = _normalize_record(record)
+            if normalized in existing:
+                raise ValueError("Appended data duplicates a parent or appended record")
+            existing.add(normalized)
+        merged = parent_records + additions
+        raw = ("\n".join(json.dumps({"text": item}, ensure_ascii=False) for item in merged) + "\n").encode("utf-8")
+        fixed = {"train": splits["train"] + additions, "val": splits["val"], "test": splits["test"]}
+        lineage = {
+            "parent_id": parent_id, "parent_clean_sha256": parent["sha256"],
+            "parent_split_sha256": split_sha, "parent_manifest_verified": bool(manifest is not None and parent["validation"].get("provenance_sha256")),
+            "parent_license": parent["license"], "addition_source": source,
+            "addition_format": fmt.lower().lstrip("."), "addition_license": license_name,
+            "addition_sha256": hashlib.sha256(delta).hexdigest(), "addition_count": len(additions),
+            "rights_confirmed_by_user": True,
+        }
+        return self.ingest_dataset(parent["project_id"], name or parent["name"], raw, fmt="jsonl",
+            source_path="derived from " + parent_id, license_name="unspecified", deduplicate=False,
+            tags=parent["tags"], _fixed_splits=fixed, _lineage=lineage)
+
+    def version_lineage(self, dataset_id: str) -> List[Dict[str, Any]]:
+        """Return selected version followed by its ancestors, without guessing legacy history."""
+        result: List[Dict[str, Any]] = []
+        seen: Set[str] = set()
+        while dataset_id:
+            if dataset_id in seen or len(result) >= 1000:
+                raise ValueError("Invalid or excessively long dataset lineage")
+            seen.add(dataset_id)
+            ds = self.get_dataset(dataset_id)
+            self.load_splits(dataset_id)
+            if hashlib.sha256(Path(ds["stored_path"]).read_bytes()).hexdigest() != ds["sha256"]:
+                raise ValueError("Dataset content integrity check failed")
+            result.append(ds)
+            lineage = (ds.get("provenance") or {}).get("lineage") or {}
+            parent_id = lineage.get("parent_id")
+            if parent_id:
+                parent = self.get_dataset(parent_id)
+                parent_splits = Path(parent["stored_path"]).parent / "splits.json"
+                if (parent["project_id"] != ds["project_id"] or
+                    parent["sha256"] != lineage.get("parent_clean_sha256") or
+                    hashlib.sha256(parent_splits.read_bytes()).hexdigest() != lineage.get("parent_split_sha256")):
+                    raise ValueError("Parent version integrity check failed")
+            dataset_id = parent_id
+        return result
 
     @staticmethod
     def _load_provenance(stored_path: str) -> Optional[Dict[str, Any]]:

@@ -44,3 +44,45 @@ A. Зафиксировать аудит и baseline; B. provider security и д
 Проверка после начальных изменений: `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python -m pytest --ignore=tests/test_offline_runtime.py` — **73 passed, 1 skipped, 1 warning in 10.57s** (до добавления отдельной регрессии research). Сетевые интеграции, torch worker, GPU и сборки других ОС этим не проверены.
 
 После добавления регрессии research повторно выполнена та же desktop-команда: **74 passed, 1 skipped, 1 warning in 10.64s**; `git diff --check` ошибок не показал.
+
+## Этап 2: начало — отмена и синтетический HF worker
+
+Промежуточное предупреждение об отмене выше относится к состоянию этапа 1. Теперь `TaskManager` сериализует изменения активной записи: запрос оставляет исходный queued/running с этапом cancelling, а terminal cancelled публикуется после подтверждения остановки или до запуска. Некоперативная завершившаяся задача остаётся completed; failure остаётся failed. При перезапуске управления старым процессом и восстановления выполнения по-прежнему нет. Порядок событий подписчиков не является транзакционной гарантией; опираться нужно на сохранённое состояние.
+
+Linux Python 3.11, torch 2.2.2 / transformers 4.44.2 / numpy 1.26.4: команда `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python -m pytest -q tests/test_hf_finetune.py tests/test_hf_training_jobs.py tests/test_task_cancellation.py --ignore=tests/test_offline_runtime.py` до добавления теста реального subprocess — **9 passed, 2 warnings**. После добавления теста реального старта/отмены subprocess: аналогичная команда для `tests/test_hf_training_jobs.py tests/test_task_cancellation.py` — **6 passed, 2 warnings**. Синтетический HF тест выполняет реальное CPU обучение, не сетевую модель; тест отмены останавливает worker непосредственно после создания процесса и не доказывает отмену после шага обучения. Второй этап в целом не завершён.
+
+Повторный desktop-набор с установленными optional HF зависимостями: `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python -m pytest --ignore=tests/test_offline_runtime.py` — **79 passed, 3 warnings in 14.77s**; `git diff --check` чист.
+
+### Начальная LoRA-реализация
+
+Добавлен отдельный CPU PEFT LoRA режим для GPT-2, совместимый с существующим full fine-tune по умолчанию; API/CLI принимают method и rank. Сохраняется только адаптер, базовая модель не перезаписывается, внешняя сеть и remote code отключены. PEFT и accelerate — отдельная optional-группа. На синтетических данных тест проверил обучение, изменение адаптера, повторную загрузку и отличие logits от базы; тест фиксированного split также моделирует изменение файла между проверкой и snapshot. Это не проверка опубликованной HF модели, других архитектур, GPU, QLoRA, качества языка или встроенного inference/registry. Режим и ограничения описаны в `HF_FINETUNING.md`.
+
+Linux CPU Python 3.11, torch 2.2.2+cu121, transformers 4.44.2, peft 0.12.0, accelerate 0.34.2, numpy 1.26.4: `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python -m pytest --ignore=tests/test_offline_runtime.py` — **84 passed, 4 warnings in 17.94s**. `git diff --check` без ошибок. Опциональная LoRA-группа не включена в текущую CI-матрицу, следовательно эти локальные интеграционные проверки не подтверждены CI на других ОС. Этап 2 не завершён.
+
+### Начальное версионирование датасетов
+
+Добавлены ветвящиеся версии с только добавлением train-записей, проверкой дубликатов, подтверждением прав, lineage и хешами; validation/test родителя сохраняются без изменения. Старые записи совместимы, но происхождение без проверяемого manifest не выдумывается. CLI и API поддерживают создание и просмотр цепочки. Это не полноценный Dataset Studio: произвольные преобразования, потоковый импорт и правовая экспертиза пока отсутствуют; см. `DATASET_PROVENANCE.md`.
+
+Linux CPU с optional HF/LoRA зависимостями: `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python -m pytest --ignore=tests/test_offline_runtime.py` — **91 passed, 4 warnings in 18.50s**; `git diff --check` без замечаний. Данные тестов синтетические, Android тесты не запускались. Второй этап остаётся незавершённым.
+
+### Экспериментальная квантизация NumPy
+
+Добавлен `mf-int8` — собственный safetensors формат, симметричная per-tensor квантизация и проверенное восстановление в FP32 для существующего NumPy inference (не integer runtime и не GGUF/HF backend). Проверки включают реальное обучение синтетической модели, экспорт, сравнение весов и forward, CLI/API генерацию и обнаружение повреждений/несовместимого tokenizer. Есть сравнение FP32 и восстановленной модели на фиксированной validation, сохраняющее реальные метрики и хеши; test не используется. Ограничения оценки и памяти подробно описаны в `QUANTIZATION.md`. Добавлен отдельный Linux CPU job для synthetic HF/LoRA; до отправки текущих изменений его выполнение на GitHub не подтверждено.
+
+Linux CPU с установленными optional HF/LoRA зависимостями: `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python -m pytest --ignore=tests/test_offline_runtime.py` — **97 passed, 4 warnings in 21.96s**; `git diff --check` чист. Этап 2 не завершён.
+
+После добавления проверки нулевых, субнормальных, больших и скалярных тензоров та же desktop-команда выполнена повторно: **98 passed, 4 warnings in 22.16s**. Локальный запуск точного набора нового HF CI job с `HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1` — **15 passed, 4 warnings**; сам GitHub job пока не запускался. Синтаксис workflow проверен локальным YAML-парсером из venv; первоначальный вызов системного Python не имел установленного PyYAML и был повторён через venv.
+
+### Запрос пользователя: HF-модели и документы
+
+Добавлены LoRA-цели Llama/Qwen2, проверка локальных safetensors-шардов, импорт текстовых PDF, окно HF/PDF в Web Studio и поиск карточек датасетов в каталоге HF (только поиск). Путь текстового PDF через API job до синтетической Qwen2 с шардированными весами реально обучен и LoRA-адаптер дважды загружен на Linux CPU; настоящих опубликованных моделей и вызовов HF в этой сети не было. Неподдерживаемые модели, QLoRA, автоматическая обработка интернет-источников и встроенный inference адаптера остаются незавершёнными. Текст PDF внутри одного документа делится по страницам/чанкам, что не гарантирует независимости validation от train. Подробности, условия лицензий и ограничения безопасности — `HF_FINETUNING.md`.
+
+Первые синтетические проверки Llama и Qwen2 завершились ошибкой `unexpected keyword argument token_type_ids`; worker исправлен, повторный запуск успешен. Также исправлено прежнее отсечение хвоста длинных записей: текст проходит через окна с учётом ограничений модели; этот режим изменяет тренировочные шаги и не эквивалентен обучению на полном контексте.
+
+Linux CPU Python 3.11, torch 2.2.2, transformers 4.44.2, peft 0.12.0, accelerate 0.34.2, pypdf 7.2.0: `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python -m pytest --ignore=tests/test_offline_runtime.py` — **109 passed, 7 warnings in 33.04s**. `node --check` синтаксиса скрипта Web Studio успешен; полноценный пользовательский браузерный и реальный сетевой тесты не проводились. GitHub CI для локальных изменений пока не запускался.
+
+### Запрос о дизайне и Unsloth
+
+Пользователь выбрал Unsloth как основной целевой путь HF-дообучения и отказался от удаления функций на данном этапе. Обновлены Web Studio (навигация, dashboard, группировка обучения, светлая/тёмная тема), имеющийся PEFT явно сохранён как совместимый путь. Unsloth **не реализован**: endpoint показывает только обнаружение пакета, UI не предлагает запуск, и явный `backend=unsloth` возвращает 501 без подмены PEFT. Официальные требования wheel Unsloth 2026.11.12 несовместимы с текущими ограничениями HF-зависимостей — план изолированного окружения и источники в `UNSLOTH_MIGRATION.md`. В этой среде `torch.cuda.is_available()` вернул false, а `nvidia-smi` отсутствует; другие аппаратные пути Unsloth не проверялись.
+
+Локальная проверка `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python -m pytest --ignore=tests/test_offline_runtime.py` — **112 passed, 7 warnings in 32.62s**. Скрипт Web Studio прошёл `node --check`, в jsdom с синтетическими API-ответами прошли переключение темы, навигация, заполнение dashboard, индикация Unsloth и наличие старых элементов. Это не визуальная проверка настоящим браузером, не desktop build и не тест Unsloth. GitHub CI этих локальных изменений не запускался.

@@ -1,0 +1,36 @@
+{
+  "command": "MODELFORGE_UNSLOTH_PYTHON=\"$PWD/.venv/unsloth-env/bin/python\" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python -m pytest -q tests/test_unsloth_training.py -s --ignore=tests/test_offline_runtime.py",
+  "environment": "Linux x86_64 CPU; Unsloth 2026.11.12, torch 2.4.1+cu121, transformers 4.56.2, peft 0.18.1, trl 0.22.2, datasets 4.3.0, pyarrow 21.0.0, numpy 1.26.4",
+  "config": {
+    "seed": 42,
+    "learning_rate": 0.01,
+    "context_length": 8,
+    "epochs": 1,
+    "dataset_sha256": "97f5a3829e443fc350aa445125ee20a99faa5ba52f4a5874e7f3b5f9957fe249",
+    "split_sha256": "973914f9785fce6a340b99108139286280af144cbf642abf93ba5d7e979d7c88",
+    "model_sha256": "99e365c319fd6a3b4b59d981efff7e1afd81a30b26f85fca3142a57af27e605c",
+    "model_files_sha256": {
+      "model.safetensors": "99e365c319fd6a3b4b59d981efff7e1afd81a30b26f85fca3142a57af27e605c"
+    },
+    "weight_index_sha256": null,
+    "code_version": "20b6759d5527c90b01976077bd883636593e3ea4",
+    "method": "lora",
+    "lora_rank": 4,
+    "backend": "unsloth",
+    "source_hashes": {
+      "training.py": "9312325fb934d1feb4e8f480fa1b4c35d4528b24aeace046879cb862c2618a61",
+      "training_worker.py": "e7e5e7716d590ac4445379d2104bc02d908b8b8cba2689ff4773d29905f7e83d"
+    },
+    "model_config_sha256": "5d5e3ee19a4eb60d1e8cc58218e8c28adbefd74025cd556ebf17da8db7a476e1",
+    "tokenizer_sha256": "d4c54a35bddb526cd793cca35e62265812f6b212194956f418aed110a96b88e1"
+  },
+  "result": {
+    "status": "stopped",
+    "reason": "memory budget exceeded",
+    "exit_code": -9,
+    "sampled_peak_rss_bytes": 323862528,
+    "memory_budget_bytes": 316716441,
+    "elapsed_seconds": 0.6038527200003045
+  },
+  "interpretation": "Stopped during worker startup by existing memory guard. No training step, adapter save or reload established. code_version is HEAD; source_hashes identify uncommitted prototype at time of run."
+}

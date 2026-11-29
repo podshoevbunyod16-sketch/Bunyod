@@ -57,7 +57,7 @@ def assess_models(models: list[dict], report: dict) -> dict:
                 'finetune_estimate_fits_memory': finetune_estimate <= budget if finetune_estimate is not None else None,
                 'memory_budget_bytes': budget,
                 'estimate_note': 'ESTIMATE only: FP32 parameter bytes + measured RSS of an unrelated reference step. Does not include model-specific activations, tokenizer, KV cache or loader overhead; no HF inference was executed.',
-                'finetune_status': 'EXPERIMENTAL: offline CPU fine-tuning supports a subset of locally downloaded single-file safetensors causal LMs; actual compatibility is unverified',
+                'finetune_status': 'EXPERIMENTAL: offline CPU fine-tuning supports a subset of locally downloaded single-file or sharded safetensors causal LMs; actual compatibility is unverified',
                 'inference_status': 'NOT IMPLEMENTED: ModelForge cannot load or run these HF weights',
                 'reason': reason}
         (recommendations if fits is True else hidden).append(item)

@@ -1,0 +1,12 @@
+# Experimental Linux x86_64 CPU import combination, NOT a tested training lockfile.
+# Install only into a separate environment; transitive dependencies are not pinned.
+unsloth==2026.11.12
+torch==2.4.1
+torchvision==0.19.1
+xformers==0.0.28.post1
+transformers==4.56.2
+peft==0.18.1
+numpy==1.26.4
+trl==0.22.2
+datasets==4.3.0
+pyarrow==21.0.0

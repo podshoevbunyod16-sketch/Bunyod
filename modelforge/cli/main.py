@@ -120,11 +120,16 @@ def build_parser() -> argparse.ArgumentParser:
     ml = model_sub.add_parser("list", help="List registered models")
     ml.add_argument("--project", default="")
 
+    mcq = model_sub.add_parser("compare-int8", help="Compare original and INT8-restored model on validation")
+    mcq.add_argument("--model", required=True)
+    mcq.add_argument("--dataset", required=True)
+
     mg = model_sub.add_parser("generate", help="Generate text from a model checkpoint")
     mg.add_argument("--model", required=True, help="Model ID")
     mg.add_argument("--prompt", default="Привет")
     mg.add_argument("--max-tokens", type=int, default=28)
     mg.add_argument("--temperature", type=float, default=0.8)
+    mg.add_argument("--quantization", choices=("none", "mf-int8"), default="none")
 
     # modelforge agent {list|run}
     p_agent = sub.add_parser("agent", help="List or execute autonomous agents")
@@ -177,6 +182,26 @@ def build_parser() -> argparse.ArgumentParser:
     hf_train.add_argument("--max-seconds", type=float, required=True)
     hf_train.add_argument("--epochs", type=int, default=1)
     hf_train.add_argument("--context-length", type=int, default=64)
+    hf_train.add_argument("--method", choices=("full", "lora"), default="full")
+    hf_train.add_argument("--lora-rank", type=int, default=4)
+
+    p_dataset = sub.add_parser("dataset", help="Create and inspect immutable dataset versions")
+    dataset_sub = p_dataset.add_subparsers(dest="dataset_cmd", required=True)
+    ds_pdf = dataset_sub.add_parser("import-pdf", help="Import a local text PDF as a dataset")
+    ds_pdf.add_argument("--project", required=True)
+    ds_pdf.add_argument("--file", required=True)
+    ds_pdf.add_argument("--name", default="")
+    ds_pdf.add_argument("--license", default="unspecified")
+    ds_pdf.add_argument("--seed", type=int, default=42)
+    ds_pdf.add_argument("--confirm-rights", action="store_true")
+    ds_append = dataset_sub.add_parser("append-version", help="Append records to train while preserving validation/test")
+    ds_append.add_argument("parent_id")
+    ds_append.add_argument("--file", required=True, help="Local input file containing new train records")
+    ds_append.add_argument("--format", default="txt", choices=("txt", "md", "json", "jsonl", "csv"))
+    ds_append.add_argument("--license", default="unspecified", help="License of appended data")
+    ds_append.add_argument("--confirm-rights", action="store_true", help="Confirm rights to use appended records")
+    ds_lineage = dataset_sub.add_parser("lineage", help="Inspect a version and its ancestors")
+    ds_lineage.add_argument("dataset_id")
 
     p_recommend = sub.add_parser("recommend", help="Measure this device and suggest local candidates")
     p_recommend.add_argument("--purpose", choices=("model", "agent"), default="model")
@@ -185,7 +210,7 @@ def build_parser() -> argparse.ArgumentParser:
     # modelforge export
     p_exp = sub.add_parser("export", help="Export a model to gguf, safetensors, pt, json, or yaml")
     p_exp.add_argument("--model", required=True, help="Model ID")
-    p_exp.add_argument("--format", default="gguf", choices=["gguf", "safetensors", "pt", "json", "yaml"])
+    p_exp.add_argument("--format", default="gguf", choices=["gguf", "safetensors", "mf-int8", "pt", "json", "yaml"])
     p_exp.add_argument("--output", default="", help="Optional output file path")
 
     # modelforge server
@@ -246,15 +271,44 @@ def main(argv: Optional[List[str]] = None) -> int:
                     from modelforge.integrations.huggingface.training import finetune, HFFinetuneError
                     try:
                         result = finetune(core, args.download_name, args.dataset, license_confirmed=args.confirm_license,
-                                          max_seconds=args.max_seconds, epochs=args.epochs, context_length=args.context_length)
+                                          max_seconds=args.max_seconds, epochs=args.epochs, context_length=args.context_length,
+                                          method=args.method, lora_rank=args.lora_rank)
                     except HFFinetuneError as exc:
                         print(core.secrets.redact(str(exc)), file=sys.stderr)
                         return 1
                 else:
                     result = core.huggingface.download(args.repo_id, confirmed=args.confirm, confirm_missing_license=args.confirm_missing_license, max_bytes=args.max_bytes)
                 _print_output(result, as_json=True)
+                # A budget stop or worker failure must not look like CLI success.
+                if args.hf_cmd == "finetune" and result.get("status") != "completed":
+                    return 1
                 return 0
             except (HuggingFaceError, CapabilitiesRequired, ValueError) as exc:
+                print(core.secrets.redact(str(exc)), file=sys.stderr)
+                return 1
+
+        if args.command == "dataset":
+            try:
+                if args.dataset_cmd == "import-pdf":
+                    if not args.confirm_rights:
+                        raise ValueError("Confirm rights to use the PDF")
+                    file_path = Path(args.file).expanduser()
+                    if file_path.stat().st_size > 10 * 1024 * 1024:
+                        raise ValueError("PDF exceeds the 10 MiB input limit")
+                    result = core.datasets.ingest_dataset(args.project, args.name or file_path.stem,
+                        file_path.read_bytes(), fmt="pdf", source_path=str(file_path),
+                        license_name=args.license, seed=args.seed)
+                elif args.dataset_cmd == "append-version":
+                    if not args.confirm_rights:
+                        raise ValueError("Confirm rights to use the appended data")
+                    file_path = Path(args.file).expanduser()
+                    result = core.datasets.append_training_version(args.parent_id, file_path.read_bytes(),
+                        fmt=args.format, source=str(file_path), license_name=args.license, rights_confirmed=True)
+                else:
+                    result = {"versions": core.datasets.version_lineage(args.dataset_id)}
+                _print_output(result, as_json=True)
+                return 0
+            except (KeyError, OSError, ValueError) as exc:
                 print(core.secrets.redact(str(exc)), file=sys.stderr)
                 return 1
 
@@ -387,14 +441,33 @@ def main(argv: Optional[List[str]] = None) -> int:
             if args.model_cmd == "list":
                 _print_output(core.models.list_models(project_id=args.project), as_json=args.json)
                 return 0
+            if args.model_cmd == "compare-int8":
+                from modelforge.evaluation.quantization import compare_int8
+                try:
+                    _print_output(compare_int8(core, args.model, args.dataset), as_json=True)
+                    return 0
+                except (KeyError, OSError, ValueError, RuntimeError) as exc:
+                    print(core.secrets.redact(str(exc)), file=sys.stderr)
+                    return 1
             if args.model_cmd == "generate":
-                out = core.inference.generate(
-                    model_id=args.model,
-                    prompt=args.prompt,
-                    config=GenerationConfig(max_tokens=args.max_tokens, temperature=args.temperature),
-                )
-                _print_output(out, as_json=args.json)
-                return 0
+                try:
+                    checkpoint_path = ""
+                    if args.quantization == "mf-int8":
+                        info = core.models.get_model(args.model)
+                        checkpoint_path = str(core.artifacts.exports_dir / info["id"] / f"{info['id']}-int8.safetensors")
+                    out = core.inference.generate(
+                        model_id=args.model,
+                        prompt=args.prompt,
+                        config=GenerationConfig(max_tokens=args.max_tokens, temperature=args.temperature),
+                        checkpoint_path=checkpoint_path,
+                    )
+                    if args.quantization == "mf-int8":
+                        out["quantization"] = "mf-int8 (dequantized to float32)"
+                    _print_output(out, as_json=args.json)
+                    return 0
+                except (ValueError, FileNotFoundError) as exc:
+                    print(core.secrets.redact(str(exc)), file=sys.stderr)
+                    return 1
 
         if args.command == "agent":
             if args.agent_cmd == "list":

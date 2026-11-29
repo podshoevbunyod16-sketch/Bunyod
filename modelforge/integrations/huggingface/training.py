@@ -30,13 +30,31 @@ def _sha(path: Path) -> str:
 
 def finetune(core, download_name: str, dataset_id: str, *, license_confirmed: bool,
              max_seconds: float, epochs: int = 1, context_length: int = 64,
-             learning_rate: float = 0.00005, seed: int = 42, cancel_event=None) -> dict:
+             learning_rate: float = 0.00005, seed: int = 42, cancel_event=None,
+             method: str = "full", lora_rank: int = 4, backend: str = "peft") -> dict:
     if cancel_event is not None and cancel_event.is_set():
         raise InterruptedError('HF training cancelled before start')
     if license_confirmed is not True:
         raise HFFinetuneError('Confirm that the model license permits this use before fine-tuning')
-    if importlib.util.find_spec('torch') is None or importlib.util.find_spec('transformers') is None:
+    if backend not in ('peft', 'unsloth'):
+        raise ValueError('Unsupported HF training backend')
+    if backend == 'peft' and (importlib.util.find_spec('torch') is None or importlib.util.find_spec('transformers') is None):
         raise HFFinetuneError('PyTorch/Transformers unavailable; install modelforge-ai[hf-training]')
+    if backend == 'unsloth' and method != 'lora':
+        raise ValueError('Unsloth currently supports only LoRA in ModelForge')
+    if method not in ('full', 'lora'):
+        raise ValueError('Supported training methods: full, lora')
+    if isinstance(lora_rank, bool) or not isinstance(lora_rank, int) or not 1 <= lora_rank <= 64:
+        raise ValueError('lora_rank must be an integer between 1 and 64')
+    if backend == 'peft' and method == 'lora' and (importlib.util.find_spec('peft') is None or importlib.util.find_spec('accelerate') is None):
+        raise HFFinetuneError('LoRA dependencies unavailable; install modelforge-ai[hf-lora]')
+    if backend == 'unsloth':
+        from modelforge.integrations.huggingface.unsloth_status import python_path
+        worker_python = python_path(core.home_dir)
+        if not worker_python.is_file():
+            raise HFFinetuneError('Unsloth runtime not found; set up the isolated runtime first')
+    else:
+        worker_python = Path(sys.executable)
     if getattr(sys, 'frozen', False):
         raise HFFinetuneError('Isolated HF training is unavailable in frozen builds')
     if not isinstance(download_name, str) or Path(download_name).name != download_name or download_name in ('', '.', '..') or '\\' in download_name:
@@ -45,10 +63,31 @@ def finetune(core, download_name: str, dataset_id: str, *, license_confirmed: bo
     model_dir = (root / download_name).resolve()
     if model_dir.parent != root or not model_dir.is_dir():
         raise HFFinetuneError('Model directory not found inside hf_downloads')
-    for name in ('model.safetensors','config.json','tokenizer.json'):
+    for name in ('config.json', 'tokenizer.json'):
         file = model_dir / name
         if not file.is_file() or file.is_symlink() or file.resolve().parent != model_dir:
-            raise HFFinetuneError('A single model.safetensors, config.json and tokenizer.json are required')
+            raise HFFinetuneError('Local config.json and tokenizer.json are required')
+    weight_map = None
+    single = model_dir / 'model.safetensors'
+    index = model_dir / 'model.safetensors.index.json'
+    if single.exists():
+        weight_files = [single]
+    elif index.is_file() and not index.is_symlink() and index.stat().st_size <= 5 * 1024 * 1024:
+        try:
+            index_data = json.loads(index.read_text(encoding='utf-8'))
+            weight_map = index_data['weight_map']
+            if not isinstance(weight_map, dict) or not weight_map or not all(isinstance(k, str) and k and isinstance(v, str) for k, v in weight_map.items()):
+                raise ValueError('Invalid index')
+            names = set(weight_map.values())
+            if len(names) > 512 or any(Path(n).name != n or '/' in n or '\\' in n or ':' in n or '\x00' in n or not n.endswith('.safetensors') for n in names):
+                raise ValueError('Unsafe shard path')
+            weight_files = [model_dir / n for n in sorted(names)]
+        except (OSError, ValueError, KeyError, TypeError):
+            raise HFFinetuneError('Invalid or unsafe safetensors shard index') from None
+    else:
+        raise HFFinetuneError('A model.safetensors or safetensors shard index is required')
+    if any(not p.is_file() or p.is_symlink() or p.resolve().parent != model_dir for p in weight_files):
+        raise HFFinetuneError('Missing or unsafe safetensors weight file')
     if not math.isfinite(max_seconds) or not 0 < max_seconds <= 86400:
         raise ValueError('max_seconds must be positive and no more than one day')
     if isinstance(epochs, bool) or not isinstance(epochs,int) or not 1 <= epochs <= 100:
@@ -67,8 +106,17 @@ def finetune(core, download_name: str, dataset_id: str, *, license_confirmed: bo
     # A lower-bound screening estimate, never a guarantee of safe peak memory.
     from safetensors import safe_open
     try:
-        with safe_open(model_dir / 'model.safetensors', framework='np') as tensors:
-            parameters = sum(math.prod(tensors.get_slice(k).get_shape()) for k in tensors.keys())
+        parameters = 0
+        seen = set()
+        for weight_file in weight_files:
+            with safe_open(weight_file, framework='np') as tensors:
+                for key in tensors.keys():
+                    if key in seen or (weight_map is not None and weight_map.get(key) != weight_file.name):
+                        raise ValueError('Invalid shard index')
+                    seen.add(key)
+                    parameters += math.prod(tensors.get_slice(key).get_shape())
+        if weight_map is not None and seen != set(weight_map):
+            raise ValueError('Incomplete shard index')
     except Exception:
         raise HFFinetuneError('Invalid or unsupported safetensors file') from None
     if not parameters or 16 * parameters >= budget:
@@ -77,8 +125,17 @@ def finetune(core, download_name: str, dataset_id: str, *, license_confirmed: bo
     splits = core.datasets.load_splits(dataset_id)  # Verify saved provenance when present.
     core.datasets.validate_training_splits(splits)
     split_path = Path(meta['stored_path']).parent / 'splits.json'
-    split_sha = _sha(split_path)
-    model_sha = _sha(model_dir / 'model.safetensors')
+    # Snapshot exactly the verified split, closing the read-after-verification race.
+    split_bytes = split_path.read_bytes()
+    split_sha = hashlib.sha256(split_bytes).hexdigest()
+    expected_split = (meta.get('provenance') or {}).get('split_sha256')
+    if (expected_split and split_sha != expected_split) or json.loads(split_bytes) != splits:
+        raise HFFinetuneError('Dataset split changed during snapshot; training was not started')
+    model_files_sha = {p.name: _sha(p) for p in weight_files}
+    if weight_map is None:
+        model_sha = model_files_sha[weight_files[0].name]
+    else:
+        model_sha = hashlib.sha256(json.dumps(model_files_sha, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     runs = core.home_dir / 'hf_runs'
     runs.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix='run-', dir=runs))
@@ -90,9 +147,11 @@ def finetune(core, download_name: str, dataset_id: str, *, license_confirmed: bo
     cfg = {'model_path':str(model_dir), 'splits_path':str(split_path), 'run_path':str(run),
            'output_path':str(output), 'seed':seed, 'learning_rate':learning_rate, 'context_length':context_length,
            'epochs':epochs, 'dataset_sha256':meta['sha256'], 'split_sha256':split_sha,
-           'model_sha256':model_sha, 'code_version':code}
+           'model_sha256':model_sha, 'model_files_sha256':model_files_sha,
+           'weight_index_sha256': _sha(index) if weight_map is not None else None,
+           'code_version':code, 'method':method, 'lora_rank':lora_rank, 'backend':backend}
     snapshot = run / 'splits.json'
-    snapshot.write_bytes(split_path.read_bytes())
+    snapshot.write_bytes(split_bytes)
     if _sha(snapshot) != split_sha:
         raise HFFinetuneError('Dataset split changed during snapshot; training was not started')
     cfg['splits_path'] = str(snapshot)
@@ -103,9 +162,11 @@ def finetune(core, download_name: str, dataset_id: str, *, license_confirmed: bo
     config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
     env = {k: os.environ[k] for k in ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP') if k in os.environ}
     env.update({'HOME':str(run), 'USERPROFILE':str(run), 'PYTHONNOUSERSITE':'1', 'HF_HUB_OFFLINE':'1', 'TRANSFORMERS_OFFLINE':'1', 'OPENBLAS_NUM_THREADS':'1', 'OMP_NUM_THREADS':'1', 'MKL_NUM_THREADS':'1'})
+    if backend == 'unsloth':
+        env.update({'UNSLOTH_FORCE_CPU':'1', 'CUDA_VISIBLE_DEVICES':''})
     started = time.monotonic()
     with (run / 'worker.log').open('w+', encoding='utf-8') as log:
-        process = subprocess.Popen([sys.executable, '-m', 'modelforge.integrations.huggingface.training_worker', str(config_path)], stdout=log, stderr=log, env=env)
+        process = subprocess.Popen([str(worker_python), str(Path(__file__).parent / 'training_worker.py'), str(config_path)] if backend == 'unsloth' else [sys.executable, '-m', 'modelforge.integrations.huggingface.training_worker', str(config_path)], stdout=log, stderr=log, env=env)
         monitor = psutil.Process(process.pid)
         peak = 0
         reason = None

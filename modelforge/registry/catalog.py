@@ -14,6 +14,7 @@ from modelforge.architectures.pytorch_adapter import export_weights_to_pytorch
 from modelforge.core.projects import ProjectManager
 from modelforge.datasets.manager import DatasetManager
 from modelforge.inference.gguf import export_gguf_v3
+from modelforge.inference.int8 import export_int8
 from modelforge.model_builder.builder import ModelBuilder
 from modelforge.research.engine import ResearchEngine
 from modelforge.storage.artifacts import ArtifactStore
@@ -111,6 +112,11 @@ class UnifiedRegistry:
         out_dir = self._artifacts.exports_dir / model_id
         out_dir.mkdir(parents=True, exist_ok=True)
 
+        if kind == "mf-int8":
+            target = output_path or (out_dir / f"{model_id}-int8.safetensors")
+            if Path(target).resolve() == Path(info["tokenizer_path"]).resolve():
+                raise ValueError("INT8 output cannot overwrite the model tokenizer")
+            return export_int8(ckpt, target, model_id=model_id)
         if kind == "gguf":
             target = output_path or (out_dir / f"{info['name']}-v{info['version']}.gguf")
             return export_gguf_v3(ckpt, target)
@@ -133,5 +139,5 @@ class UnifiedRegistry:
             return {"format": "yaml", "path": str(target), "size_bytes": target.stat().st_size}
 
         raise ValueError(
-            f"Unsupported export format '{fmt}'. Supported formats: gguf, safetensors, pt (requires torch), json, yaml."
+            f"Unsupported export format '{fmt}'. Supported formats: gguf, safetensors, mf-int8, pt (requires torch), json, yaml."
         )

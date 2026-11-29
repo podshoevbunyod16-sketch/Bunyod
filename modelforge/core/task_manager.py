@@ -66,6 +66,7 @@ class TaskManager:
         self._lock = threading.Lock()
         self._cancel_flags: Dict[str, threading.Event] = {}
         self._futures: Dict[str, Future[Any]] = {}
+        self._records: Dict[str, TaskRecord] = {}
 
     def _persist(self, rec: TaskRecord) -> None:
         self._db.upsert_row(
@@ -137,83 +138,90 @@ class TaskManager:
         cancel_ev = threading.Event()
         with self._lock:
             self._cancel_flags[task_id] = cancel_ev
-        self._persist(rec)
+            self._records[task_id] = rec
+            self._persist(rec)
         self._events.publish("task.queued", rec.to_dict(), project_id=project_id)
 
         def _update(stage: str, progress: float, log_line: Optional[str]) -> None:
-            rec.stage = stage
-            rec.progress = round(progress, 4)
-            rec.updated_at = time.time()
-            if log_line:
-                clean = redact_secrets(log_line)
-                rec.logs.append(f"[{time.strftime('%H:%M:%S')}] {clean}")
-            self._persist(rec)
-            self._events.publish(
-                "task.progress",
-                {
-                    "task_id": rec.id,
-                    "task_type": rec.task_type,
-                    "stage": rec.stage,
-                    "progress": rec.progress,
-                    "log": rec.logs[-1] if log_line and rec.logs else "",
-                },
-                project_id=project_id,
-            )
+            with self._lock:
+                # A cancellation request is not confirmation that execution stopped.
+                rec.stage = "cancelling" if cancel_ev.is_set() else stage
+                rec.progress = round(progress, 4)
+                rec.updated_at = time.time()
+                if log_line:
+                    clean = redact_secrets(log_line)
+                    rec.logs.append(f"[{time.strftime('%H:%M:%S')}] {clean}")
+                self._persist(rec)
+                payload = {"task_id": rec.id, "task_type": rec.task_type,
+                           "stage": rec.stage, "progress": rec.progress,
+                           "log": rec.logs[-1] if log_line and rec.logs else ""}
+            self._events.publish("task.progress", payload, project_id=project_id)
 
         ctx = TaskContext(task_id=task_id, cancel_event=cancel_ev, _update_fn=_update)
 
         def _runner() -> TaskRecord:
             attempt = 0
             while True:
-                if cancel_ev.is_set():
-                    rec.status = "cancelled"
-                    rec.stage = "cancelled"
-                    rec.updated_at = time.time()
-                    self._persist(rec)
-                    self._events.publish("task.cancelled", rec.to_dict(), project_id=project_id)
+                with self._lock:
+                    if cancel_ev.is_set():
+                        rec.status = rec.stage = "cancelled"
+                        rec.updated_at = time.time()
+                        self._persist(rec)
+                        snapshot = rec.to_dict()
+                        cancelled_before_start = True
+                    else:
+                        rec.status = "running"
+                        rec.stage = "starting"
+                        rec.updated_at = time.time()
+                        self._persist(rec)
+                        snapshot = rec.to_dict()
+                        cancelled_before_start = False
+                if cancelled_before_start:
+                    self._events.publish("task.cancelled", snapshot, project_id=project_id)
                     return rec
-
-                rec.status = "running"
-                rec.stage = "starting"
-                rec.updated_at = time.time()
-                self._persist(rec)
-                self._events.publish("task.started", rec.to_dict(), project_id=project_id)
+                self._events.publish("task.started", snapshot, project_id=project_id)
                 try:
                     res = fn(ctx)
-                    rec.result = res or {}
-                    rec.status = "completed"
-                    rec.stage = "completed"
-                    rec.progress = 1.0
-                    rec.updated_at = time.time()
-                    self._persist(rec)
-                    self._events.publish("task.completed", rec.to_dict(), project_id=project_id)
+                    with self._lock:
+                        # A function that finishes despite a request has completed;
+                        # only a cooperative InterruptedError confirms cancellation.
+                        rec.result = res or {}
+                        rec.status = rec.stage = "completed"
+                        rec.progress = 1.0
+                        rec.updated_at = time.time()
+                        self._persist(rec)
+                        snapshot = rec.to_dict()
+                    self._events.publish("task.completed", snapshot, project_id=project_id)
                     return rec
                 except InterruptedError as exc:
-                    rec.status = "cancelled"
-                    rec.stage = "cancelled"
-                    rec.error = str(exc)
-                    rec.updated_at = time.time()
-                    self._persist(rec)
-                    self._events.publish("task.cancelled", rec.to_dict(), project_id=project_id)
+                    with self._lock:
+                        rec.status = rec.stage = "cancelled"
+                        rec.error = redact_secrets(str(exc))
+                        rec.updated_at = time.time()
+                        self._persist(rec)
+                        snapshot = rec.to_dict()
+                    self._events.publish("task.cancelled", snapshot, project_id=project_id)
                     return rec
                 except Exception as exc:
                     err_msg = redact_secrets(f"{type(exc).__name__}: {exc}")
-                    rec.logs.append(f"[ERROR] {err_msg}")
-                    if attempt < rec.max_retries and not cancel_ev.is_set():
-                        attempt += 1
-                        rec.retries = attempt
-                        rec.stage = f"retrying ({attempt}/{rec.max_retries})"
+                    with self._lock:
+                        rec.logs.append(f"[ERROR] {err_msg}")
+                        retry = attempt < rec.max_retries and not cancel_ev.is_set()
+                        if retry:
+                            attempt += 1
+                            rec.retries = attempt
+                            rec.stage = f"retrying ({attempt}/{rec.max_retries})"
+                        else:
+                            rec.status = rec.stage = "failed"
+                            rec.error = err_msg
+                            rec.logs.append(redact_secrets(traceback.format_exc(limit=4)))
                         rec.updated_at = time.time()
                         self._persist(rec)
+                        snapshot = rec.to_dict()
+                    if retry:
                         time.sleep(0.2)
                         continue
-                    rec.status = "failed"
-                    rec.stage = "failed"
-                    rec.error = err_msg
-                    rec.updated_at = time.time()
-                    rec.logs.append(redact_secrets(traceback.format_exc(limit=4)))
-                    self._persist(rec)
-                    self._events.publish("task.failed", rec.to_dict(), project_id=project_id)
+                    self._events.publish("task.failed", snapshot, project_id=project_id)
                     return rec
 
         fut = self._pool.submit(_runner)
@@ -225,16 +233,16 @@ class TaskManager:
 
     def cancel(self, task_id: str) -> TaskRecord:
         with self._lock:
-            ev = self._cancel_flags.get(task_id)
-        if ev:
-            ev.set()
-        rec = self.get_task(task_id)
-        if rec.status in ("queued", "running"):
-            rec.status = "cancelled"
-            rec.stage = "cancelling"
-            rec.updated_at = time.time()
-            self._persist(rec)
-        return rec
+            rec = self._records.get(task_id)
+            if rec is None:
+                # Historical tasks cannot be cancelled by this process.
+                return self.get_task(task_id)
+            if rec.status in ("queued", "running"):
+                self._cancel_flags[task_id].set()
+                rec.stage = "cancelling"
+                rec.updated_at = time.time()
+                self._persist(rec)
+            return TaskRecord(**rec.to_dict())
 
     def get_task(self, task_id: str) -> TaskRecord:
         row = self._db.query_one("SELECT * FROM tasks WHERE id = ?", (task_id,))
