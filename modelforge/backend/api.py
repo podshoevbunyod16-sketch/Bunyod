@@ -27,6 +27,17 @@ class DeviceRecommendationsReq(BaseModel):
     hf_query: Optional[str] = None
 
 
+class HFFinetuneReq(BaseModel):
+    download_name: str
+    dataset_id: str
+    license_confirmed: StrictBool = False
+    max_seconds: float = Field(gt=0, le=86400, allow_inf_nan=False)
+    epochs: int = Field(default=1, ge=1, le=100)
+    context_length: int = Field(default=64, ge=2, le=4096)
+    learning_rate: float = Field(default=0.00005, gt=0, le=1, allow_inf_nan=False)
+    seed: int = Field(default=42, ge=0, lt=2**32)
+
+
 class HFDownloadReq(BaseModel):
     confirmed: StrictBool = False
     confirm_missing_license: StrictBool = False
@@ -296,6 +307,17 @@ def create_app(core: Optional[ModelForgeCore] = None, home_dir: Optional[Path] =
             return recommendations(mf, purpose=req.purpose, hf_query=req.hf_query)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    @app.post("/api/v1/hf/finetune")
+    def hf_finetune(req: HFFinetuneReq, request: Request):
+        from modelforge.integrations.huggingface.training import finetune, HFFinetuneError
+        origin = request.headers.get("origin")
+        if origin and (urlsplit(origin).scheme not in ("http", "https") or urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()):
+            raise HTTPException(status_code=403, detail="Cross-origin training request is not allowed")
+        try:
+            return finetune(mf, **req.model_dump())
+        except (HFFinetuneError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=mf.secrets.redact(str(exc))) from None
 
     @app.get("/api/v1/doctor")
     async def doctor() -> Dict[str, Any]:

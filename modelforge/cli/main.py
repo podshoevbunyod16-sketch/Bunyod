@@ -170,6 +170,14 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--confirm", action="store_true", help="Explicitly confirm download")
             p.add_argument("--confirm-missing-license", action="store_true", help="Separately confirm unspecified license")
 
+    hf_train = hf_sub.add_parser("finetune", help="Fine-tune a local compatible HF checkpoint, offline")
+    hf_train.add_argument("download_name", help="Folder name inside home/hf_downloads")
+    hf_train.add_argument("--dataset", required=True)
+    hf_train.add_argument("--confirm-license", action="store_true")
+    hf_train.add_argument("--max-seconds", type=float, required=True)
+    hf_train.add_argument("--epochs", type=int, default=1)
+    hf_train.add_argument("--context-length", type=int, default=64)
+
     p_recommend = sub.add_parser("recommend", help="Measure this device and suggest local candidates")
     p_recommend.add_argument("--purpose", choices=("model", "agent"), default="model")
     p_recommend.add_argument("--hf-query", default=None, help="Also search the Hugging Face catalog (network)")
@@ -234,6 +242,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                 elif args.hf_cmd == "fit":
                     report = load_capabilities(core.home_dir)
                     result = assess_models([core.huggingface.info(args.repo_id)], report)
+                elif args.hf_cmd == "finetune":
+                    from modelforge.integrations.huggingface.training import finetune, HFFinetuneError
+                    try:
+                        result = finetune(core, args.download_name, args.dataset, license_confirmed=args.confirm_license,
+                                          max_seconds=args.max_seconds, epochs=args.epochs, context_length=args.context_length)
+                    except HFFinetuneError as exc:
+                        print(core.secrets.redact(str(exc)), file=sys.stderr)
+                        return 1
                 else:
                     result = core.huggingface.download(args.repo_id, confirmed=args.confirm, confirm_missing_license=args.confirm_missing_license, max_bytes=args.max_bytes)
                 _print_output(result, as_json=True)

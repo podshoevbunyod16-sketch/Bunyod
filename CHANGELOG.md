@@ -29,3 +29,8 @@
 
 - Desktop automatic creation now selects from isolated measured training steps, including the requested loop count. Added an on-demand device recommendations API/CLI; external HF results remain estimates only.
 - Android shows measured device information but does not yet have a verified isolated selection probe or on-device fine-tuning. Agent model binding and HF inference/training remain unimplemented.
+
+### Experimental offline HF fine-tuning
+
+- Added a CPU subprocess for a limited set of locally downloaded causal LMs in single-file safetensors format, with explicit license confirmation, offline loading without remote code, run provenance and best-effort time/RSS monitoring.
+- Tested locally using synthetic GPT-2 weights and data; actual Hub models, Android, frozen builds and GPU are not verified. See `docs/HF_FINETUNING.md`.
