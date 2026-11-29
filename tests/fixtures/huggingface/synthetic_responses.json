@@ -1,0 +1,15 @@
+{
+  "notice": "Synthetic mock data for offline tests; not recorded from the Hugging Face API. All names and values are fictional.",
+  "search": [{"id": "example-author/example-model"}],
+  "model": {
+    "id": "example-author/example-model",
+    "modelId": "example-author/example-model",
+    "author": "example-author",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "tags": ["language:ru", "text-generation", "license:mit"],
+    "pipeline_tag": "text-generation",
+    "cardData": {"license": "mit"},
+    "safetensors": {"total": 100},
+    "siblings": [{"rfilename": "weights.safetensors", "size": 4}, {"rfilename": "config.json", "size": 2}]
+  }
+}

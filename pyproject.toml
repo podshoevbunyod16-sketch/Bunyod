@@ -51,6 +51,12 @@ full = [
 torch = [
     "torch>=2.2",
 ]
+hf-training = [
+    "torch>=2.2,<2.3",
+    "numpy>=1.26,<2",
+    "transformers>=4.40,<4.45",
+    "safetensors>=0.4",
+]
 dev = [
     "pytest>=8.0",
     "hypothesis>=6.98",

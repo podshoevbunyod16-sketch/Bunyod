@@ -17,6 +17,7 @@ build/
 coverage.xml
 
 # ModelForge local runtime data & secrets
+secrets.vault.json
 .modelforge_home/
 *.db
 *.db-shm
