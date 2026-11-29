@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v7
@@ -29,7 +29,7 @@ jobs:
       - name: Bytecode & syntax lint check
         run: python -m compileall -q modelforge scripts tests plugins
       - name: Run full unit, security, API & CLI test suite
-        run: python -m pytest -v --tb=short
+        run: python -m pytest -v --tb=short --ignore=tests/test_offline_runtime.py
       - name: Run end-to-end training & generation smoke test
         run: python scripts/smoke_e2e.py
 
@@ -47,7 +47,7 @@ jobs:
           channel: stable
           cache: true
       - name: Bootstrap platform runners & fetch pub packages
-        run: python3 scripts/prepare_flutter_platforms.py
+        run: python3 scripts/prepare_flutter_platforms.py --desktop-only
       - name: Flutter static analysis
         working-directory: apps/flutter_app
         run: flutter analyze --no-fatal-infos

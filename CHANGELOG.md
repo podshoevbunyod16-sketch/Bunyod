@@ -34,3 +34,9 @@
 
 - Added a CPU subprocess for a limited set of locally downloaded causal LMs in single-file safetensors format, with explicit license confirmation, offline loading without remote code, run provenance and best-effort time/RSS monitoring.
 - Tested locally using synthetic GPT-2 weights and data; actual Hub models, Android, frozen builds and GPU are not verified. See `docs/HF_FINETUNING.md`.
+
+### Desktop master-prompt foundation
+
+- Added an audit/plan and truthful provider capability status; hardened offline loopback classification, unsafe URL handling and provider error redaction.
+- Added dataset source/split provenance hashes, legacy-compatible verification, and rejected missing validation or cross-split leakage during training. Built-in fallback corpus now uses distinct training/validation records.
+- Added HF fine-tuning background jobs with cancellation and truthful failure states; added desktop-only Flutter scaffold mode and macOS to the Python CI matrix. These are initial phases, not completion of the master specification.

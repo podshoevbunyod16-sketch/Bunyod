@@ -155,13 +155,19 @@ class ResearchEngine:
             ds = self._datasets.get_dataset(dataset_id)
             dataset_hash = ds["sha256"]
 
+        # Model selection must not consume the held-out test set. Freeze the
+        # validation records once so both candidates use the identical split.
+        splits = self._datasets.load_splits(dataset_id)
+        self._datasets.validate_training_splits(splits)
+        validation_texts = list(splits["val"])
+
         hypothesis = (
             f"HYPOTHESIS (unverified prior to run): On identical seed={seed} and dataset sha256={dataset_hash[:12]}, "
             f"candidate architecture '{candidate_arch}' achieves competitive or lower validation loss than "
             f"baseline '{baseline_arch}' at matching d_model={d_model}, n_layers={n_layers}."
         )
         assumptions = [
-            f"Fixed small multilingual RU/TJ/EN corpus (dataset_id={dataset_id}).",
+            f"Fixed shared dataset (dataset_id={dataset_id}); model selection uses validation, not test.",
             f"Identical hyperparameters: d_model={d_model}, n_layers={n_layers}, epochs={epochs}, seed={seed}.",
             "Results reflect micro-scale convergence and must not be extrapolated to billion-parameter scale without new experiments.",
         ]
@@ -193,7 +199,7 @@ class ResearchEngine:
                 seed=seed,
             )
             train_out = self._training.train(model_id=mdl["id"], config=t_cfg, dataset_id=dataset_id)
-            eval_out = self._eval.evaluate_model(model_id=mdl["id"], dataset_id=dataset_id)
+            eval_out = self._eval.evaluate_model(model_id=mdl["id"], eval_texts=validation_texts)
             dur = round(time.monotonic() - t0, 4)
             res_snap = get_resource_snapshot().to_dict()
 

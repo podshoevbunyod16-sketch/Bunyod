@@ -319,6 +319,28 @@ def create_app(core: Optional[ModelForgeCore] = None, home_dir: Optional[Path] =
         except (HFFinetuneError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=mf.secrets.redact(str(exc))) from None
 
+    @app.post("/api/v1/hf/finetune/jobs")
+    def hf_finetune_job(req: HFFinetuneReq, request: Request):
+        from modelforge.integrations.huggingface.training import finetune
+        origin = request.headers.get("origin")
+        if origin and (urlsplit(origin).scheme not in ("http", "https") or urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()):
+            raise HTTPException(status_code=403, detail="Cross-origin training request is not allowed")
+        if not req.license_confirmed:
+            raise HTTPException(status_code=400, detail="Explicit license confirmation is required")
+        dataset = mf.datasets.get_dataset(req.dataset_id)
+        def job(ctx):
+            ctx.check_cancelled()
+            ctx.report("training", 0.0, "HF training started; intermediate progress is unavailable")
+            result = finetune(mf, **req.model_dump(), cancel_event=ctx.cancel_event)
+            if result.get("reason") == "cancelled by user":
+                raise InterruptedError("HF training cancelled; run record: " + result['run_path'])
+            if result.get("status") != "completed":
+                raise RuntimeError("HF training stopped: " + str(result.get("reason")) + "; run record: " + str(result.get("run_path")))
+            return result
+        record = mf.tasks.submit(task_type="hf_finetune", title="HF fine-tuning", fn=job,
+                                 project_id=dataset['project_id'], payload=req.model_dump(), max_retries=0, wait=False)
+        return record.to_dict()
+
     @app.get("/api/v1/doctor")
     async def doctor() -> Dict[str, Any]:
         return mf.doctor()
@@ -635,14 +657,22 @@ def create_app(core: Optional[ModelForgeCore] = None, home_dir: Optional[Path] =
 
     @app.post("/api/v1/providers")
     async def add_provider(req: AddProviderReq) -> Dict[str, Any]:
-        return mf.providers.register_provider(
-            name=req.name,
-            provider_type=req.provider_type,
-            base_url=req.base_url,
-            default_model=req.default_model,
-            api_key=req.api_key,
-            is_paid=req.is_paid,
-        )
+        try:
+            return mf.providers.register_provider(
+                name=req.name,
+                provider_type=req.provider_type,
+                base_url=req.base_url,
+                default_model=req.default_model,
+                api_key=req.api_key,
+                is_paid=req.is_paid,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=mf.secrets.redact(str(exc))) from None
+
+    @app.get("/api/v1/providers/{provider_id}/capabilities")
+    async def provider_capabilities(provider_id: str) -> Dict[str, Any]:
+        provider = mf.providers.get_provider(provider_id)
+        return {"provider_id": provider_id, "capabilities": provider["capabilities"]}
 
     @app.post("/api/v1/providers/{provider_id}/test")
     async def test_provider(provider_id: str) -> Dict[str, Any]:

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import argparse
 import re
 import shutil
 import subprocess
@@ -110,8 +111,12 @@ def _force_remove_readonly(func, path, _exc_info) -> None:
         pass
 
 
-def main() -> int:
-    required_platforms = ("windows",) if os.name == "nt" else ("android", "windows", "linux", "macos")
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Prepare Flutter platform scaffolds")
+    parser.add_argument("--desktop-only", action="store_true", help="Do not create or configure Android")
+    args = parser.parse_args(argv)
+    required_platforms = (("windows",) if os.name == "nt" else
+                          (("windows", "linux", "macos") if args.desktop_only else ("android", "windows", "linux", "macos")))
     need_create = not all((FLUTTER_DIR / p).exists() for p in required_platforms)
 
     if need_create:
@@ -130,7 +135,7 @@ def main() -> int:
             platforms_args = (
                 ["--platforms", "windows"]
                 if os.name == "nt"
-                else ["--platforms=android,windows,linux,macos"]
+                else (["--platforms=windows,linux,macos"] if args.desktop_only else ["--platforms=android,windows,linux,macos"])
             )
             run_cmd(
                 [
@@ -162,10 +167,11 @@ def main() -> int:
                     else:
                         shutil.copy2(bsrc, tdst)
 
-    patch_android_manifest(
-        FLUTTER_DIR / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
-    )
-    configure_android_offline()
+    if not args.desktop_only:
+        patch_android_manifest(
+            FLUTTER_DIR / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
+        )
+        configure_android_offline()
     patch_windows_cmake(FLUTTER_DIR / "windows" / "CMakeLists.txt")
     run_cmd(["flutter", "pub", "get"], cwd=FLUTTER_DIR)
     return 0

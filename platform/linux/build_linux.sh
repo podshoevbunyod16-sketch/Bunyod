@@ -7,7 +7,7 @@ OUT_DIR="${REPO_ROOT}/release_artifacts"
 mkdir -p "${OUT_DIR}"
 
 python3 "${REPO_ROOT}/scripts/build_backend_binary.py"
-python3 "${REPO_ROOT}/scripts/prepare_flutter_platforms.py"
+python3 "${REPO_ROOT}/scripts/prepare_flutter_platforms.py" --desktop-only
 
 cd "${REPO_ROOT}/apps/flutter_app"
 flutter build linux --release

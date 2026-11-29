@@ -13,7 +13,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "=== [2/5] Preparing Flutter Windows runner ==="
-python "$RepoRoot\scripts\prepare_flutter_platforms.py"
+python "$RepoRoot\scripts\prepare_flutter_platforms.py" --desktop-only
 if ($LASTEXITCODE -ne 0) {
   Write-Host "::error::prepare_flutter_platforms.py failed with exit code $LASTEXITCODE"
   exit $LASTEXITCODE

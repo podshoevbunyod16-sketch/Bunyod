@@ -30,7 +30,9 @@ def _sha(path: Path) -> str:
 
 def finetune(core, download_name: str, dataset_id: str, *, license_confirmed: bool,
              max_seconds: float, epochs: int = 1, context_length: int = 64,
-             learning_rate: float = 0.00005, seed: int = 42) -> dict:
+             learning_rate: float = 0.00005, seed: int = 42, cancel_event=None) -> dict:
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError('HF training cancelled before start')
     if license_confirmed is not True:
         raise HFFinetuneError('Confirm that the model license permits this use before fine-tuning')
     if importlib.util.find_spec('torch') is None or importlib.util.find_spec('transformers') is None:
@@ -72,6 +74,8 @@ def finetune(core, download_name: str, dataset_id: str, *, license_confirmed: bo
     if not parameters or 16 * parameters >= budget:
         raise HFFinetuneError('Estimated parameter memory exceeds device budget or model is empty')
     meta = core.datasets.get_dataset(dataset_id)
+    splits = core.datasets.load_splits(dataset_id)  # Verify saved provenance when present.
+    core.datasets.validate_training_splits(splits)
     split_path = Path(meta['stored_path']).parent / 'splits.json'
     split_sha = _sha(split_path)
     model_sha = _sha(model_dir / 'model.safetensors')
@@ -110,7 +114,9 @@ def finetune(core, download_name: str, dataset_id: str, *, license_confirmed: bo
                 peak = max(peak, monitor.memory_info().rss)
             except psutil.Error:
                 pass
-            if peak > budget:
+            if cancel_event is not None and cancel_event.is_set():
+                reason = 'cancelled by user'
+            elif peak > budget:
                 reason = 'memory budget exceeded'
             elif time.monotonic() - started > max_seconds:
                 reason = 'time budget exceeded'

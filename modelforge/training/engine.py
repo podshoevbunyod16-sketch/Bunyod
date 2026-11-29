@@ -231,8 +231,9 @@ class TrainingEngine:
             ds_meta = self._datasets.get_dataset(dataset_id)
             dataset_sha = ds_meta["sha256"]
             splits = self._datasets.load_splits(dataset_id)
+            self._datasets.validate_training_splits(splits)
             train_texts = splits["train"]
-            val_texts = splits["val"] or splits["train"][:1]
+            val_texts = splits["val"]
         elif inline_texts:
             ingested = self._datasets.ingest_dataset(
                 project_id=project_id,
@@ -245,11 +246,12 @@ class TrainingEngine:
             dataset_id = ingested["id"]
             dataset_sha = ingested["sha256"]
             splits = self._datasets.load_splits(dataset_id)
+            self._datasets.validate_training_splits(splits)
             train_texts = splits["train"]
-            val_texts = splits["val"] or splits["train"][:1]
+            val_texts = splits["val"]
         else:
-            train_texts = list(DEFAULT_MULTILINGUAL_SEED_CORPUS)
-            val_texts = DEFAULT_MULTILINGUAL_SEED_CORPUS[:2]
+            train_texts = list(DEFAULT_MULTILINGUAL_SEED_CORPUS[2:])
+            val_texts = list(DEFAULT_MULTILINGUAL_SEED_CORPUS[:2])
 
         x_train, y_train = _build_token_windows(train_texts, tokenizer, effective_seq)
         x_val, y_val = _build_token_windows(val_texts, tokenizer, effective_seq)

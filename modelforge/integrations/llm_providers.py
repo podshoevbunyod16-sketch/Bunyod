@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import ipaddress
+from urllib.parse import urlsplit
 import secrets
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -10,8 +12,46 @@ from typing import Any, Callable, Dict, List, Optional
 from modelforge.inference.engine import GenerationConfig, InferenceEngine
 from modelforge.model_builder.builder import ModelBuilder
 from modelforge.security.permissions import PermissionDeniedError
-from modelforge.security.secrets import SecretManager, redact_secrets
+from modelforge.security.secrets import SecretManager
 from modelforge.storage.database import StorageDatabase
+
+
+def _endpoint_info(base_url: str) -> tuple[str, bool]:
+    """Validate a configured endpoint and classify only exact loopback hosts as local.
+
+    DNS rebinding/private resolution still requires network-level controls.
+    """
+    if not base_url or any(ord(c) < 32 or ord(c) == 127 for c in base_url):
+        raise ValueError("A valid HTTP(S) provider URL is required")
+    try:
+        parsed = urlsplit(base_url)
+        host = parsed.hostname
+        port = parsed.port  # validates syntax and port range
+    except ValueError:
+        raise ValueError("Invalid provider URL") from None
+    if parsed.scheme not in ("http", "https") or not host or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
+        raise ValueError("Provider URL must be HTTP(S), without userinfo, query or fragment")
+    host = host.lower().rstrip('.')
+    local = host == 'localhost'
+    try:
+        ip = ipaddress.ip_address(host)
+        local = ip.is_loopback
+        if not local and not ip.is_global:
+            raise ValueError("Non-loopback private or special IP endpoints are blocked")
+    except ValueError as exc:
+        if str(exc) == "Non-loopback private or special IP endpoints are blocked":
+            raise
+    return base_url.rstrip('/'), not local
+
+
+def _capabilities(provider_type: str) -> Dict[str, Any]:
+    # Registration or /models success does not establish any account's paid/training capabilities.
+    inference = 'supported_local_runtime' if provider_type == 'local' else 'unknown_until_used'
+    return {'inference': inference, 'embeddings': 'unknown', 'dataset_hosting': 'unknown',
+            'training': 'unknown', 'finetuning': 'unknown', 'adapter_hosting': 'unknown',
+            'model_hosting': 'unknown', 'limits': 'unknown', 'account_permissions': 'unknown',
+            'connection_status': 'not_persistently_checked',
+            'note': 'A provider name, registration, or model-list response does not prove an operation or account permission.'}
 
 
 class LLMProviderManager:
@@ -71,13 +111,18 @@ class LLMProviderManager:
         ptype = provider_type.strip().lower()
         if ptype not in ("local", "openai_compatible", "litellm"):
             raise ValueError("provider_type must be 'local', 'openai_compatible', or 'litellm'.")
+        if ptype == "openai_compatible":
+            base_url, is_external = _endpoint_info(base_url)
+            if api_key and is_external and not base_url.startswith("https://"):
+                raise ValueError("External endpoints require HTTPS when using an API key")
+        else:
+            is_external = ptype != "local"
         pid = f"prov-{secrets.token_hex(4)}"
         secret_name = ""
         if api_key:
             secret_name = f"llm_{pid}_api_key"
             self._secrets.set_secret(secret_name, api_key)
 
-        is_external = ptype != "local" and not base_url.startswith(("http://127.0.0.1", "http://localhost"))
         now = time.time()
         self._db.upsert_row(
             "llm_providers",
@@ -106,6 +151,17 @@ class LLMProviderManager:
         row = self._db.query_one("SELECT * FROM llm_providers WHERE id = ?", (provider_id,))
         if not row:
             raise KeyError(f"LLM Provider not found: {provider_id}")
+        ptype = row["provider_type"]
+        if ptype == "openai_compatible":
+            # Re-evaluate legacy rows too; never trust old string-prefix classification.
+            try:
+                _, is_external = _endpoint_info(row["base_url"])
+            except ValueError:
+                is_external = True
+        else:
+            is_external = ptype != "local"
+        metadata = json.loads(row["metadata_json"] or "{}")
+        metadata["privacy"] = "external_api" if is_external else "on_device"
         return {
             "id": row["id"],
             "name": row["name"],
@@ -114,9 +170,10 @@ class LLMProviderManager:
             "default_model": row["default_model"],
             "has_api_key": bool(row["secret_key_name"] and self._secrets.get_secret(row["secret_key_name"])),
             "is_paid": bool(row["is_paid"]),
-            "is_external": bool(row["is_external"]),
+            "is_external": is_external,
             "enabled": bool(row["enabled"]),
-            "metadata": json.loads(row["metadata_json"] or "{}"),
+            "metadata": metadata,
+            "capabilities": _capabilities(ptype),
             "created_at": row["created_at"],
         }
 
@@ -138,14 +195,19 @@ class LLMProviderManager:
         if self._offline_getter() and prov["is_external"]:
             raise PermissionDeniedError("External LLM provider probe is blocked in Offline Mode.")
 
+        if prov["provider_type"] == "openai_compatible":
+            _endpoint_info(prov["base_url"])
         row = self._db.query_one("SELECT secret_key_name FROM llm_providers WHERE id = ?", (provider_id,))
         api_key = self._secrets.get_secret(row["secret_key_name"]) if row and row["secret_key_name"] else None
+        if api_key and prov["is_external"] and prov["provider_type"] == "openai_compatible" and not prov["base_url"].startswith("https://"):
+            raise PermissionDeniedError("External endpoints require HTTPS when using an API key")
 
         if prov["provider_type"] == "litellm":
             try:
                 import litellm  # type: ignore  # noqa: F401
 
-                return {"ok": True, "provider_id": provider_id, "engine": "litellm"}
+                return {"ok": False, "provider_id": provider_id, "engine": "litellm",
+                        "error_type": "not_verified", "error": "Package installed, but account or network access has not been tested."}
             except ImportError:
                 return {"ok": False, "provider_id": provider_id, "error": "Optional package `litellm` is not installed."}
 
@@ -157,7 +219,7 @@ class LLMProviderManager:
                 resp = client.get(f"{prov['base_url']}/models", headers=headers)
             if resp.status_code == 200:
                 body = resp.json()
-                models = [m.get("id", "") for m in body.get("data", []) if isinstance(m, dict)]
+                models = [self._secrets.redact(str(m.get("id", ""))).replace(api_key or "\0", "***REDACTED***") for m in body.get("data", []) if isinstance(m, dict)]
                 return {"ok": True, "provider_id": provider_id, "models": models}
             if resp.status_code == 429:
                 return {
@@ -170,14 +232,14 @@ class LLMProviderManager:
                 "ok": False,
                 "provider_id": provider_id,
                 "error_type": "http_error",
-                "error": f"HTTP {resp.status_code}: {redact_secrets(resp.text[:300])}",
+                "error": f"HTTP {resp.status_code}: provider request failed.",
             }
         except Exception as exc:
             return {
                 "ok": False,
                 "provider_id": provider_id,
                 "error_type": "network_error",
-                "error": redact_secrets(f"{type(exc).__name__}: {exc}"),
+                "error": self._secrets.redact(f"{type(exc).__name__}: {exc}").replace(api_key or "\0", "***REDACTED***"),
             }
 
     def complete(
@@ -231,8 +293,12 @@ class LLMProviderManager:
                 },
             }
 
+        if prov["provider_type"] == "openai_compatible":
+            _endpoint_info(prov["base_url"])
         row = self._db.query_one("SELECT secret_key_name FROM llm_providers WHERE id = ?", (provider_id,))
         api_key = self._secrets.get_secret(row["secret_key_name"]) if row and row["secret_key_name"] else None
+        if api_key and prov["is_external"] and prov["provider_type"] == "openai_compatible" and not prov["base_url"].startswith("https://"):
+            raise PermissionDeniedError("External endpoints require HTTPS when using an API key")
         chosen_model = model_id or prov["default_model"]
         if not chosen_model:
             raise ValueError("Explicit model_id or provider default_model is required.")
@@ -270,7 +336,7 @@ class LLMProviderManager:
         if resp.status_code == 429:
             raise RuntimeError("Quota/Rate-limit error (HTTP 429) from LLM provider.")
         if resp.status_code >= 400:
-            raise RuntimeError(f"Provider returned HTTP {resp.status_code}: {redact_secrets(resp.text[:300])}")
+            raise RuntimeError(f"Provider returned HTTP {resp.status_code}.")
         data = resp.json()
         content = data["choices"][0]["message"]["content"]
         return {

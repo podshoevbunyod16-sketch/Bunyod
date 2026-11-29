@@ -204,12 +204,23 @@ class DatasetManager:
         sha = hashlib.sha256(stored_bytes).hexdigest()
 
         splits_payload = {"train": train_recs, "val": val_recs, "test": test_recs}
-        (stored_dir / "splits.json").write_text(
-            json.dumps(splits_payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        split_bytes = (json.dumps(splits_payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        (stored_dir / "splits.json").write_bytes(split_bytes)
 
         now = time.time()
+        provenance = {
+            "schema_version": 1, "source": source_path, "license": license_name,
+            "source_sha256": hashlib.sha256(raw_bytes).hexdigest(),
+            "clean_sha256": sha, "split_sha256": hashlib.sha256(split_bytes).hexdigest(),
+            "seed": seed, "split_ratios": list(split_ratios), "deduplicate": deduplicate,
+            "format": fmt.lower().lstrip("."), "created_at": now,
+            "transformations": ["parse", "strip", "remove_empty", "deduplicate_normalized" if deduplicate else "retain_duplicates", "seeded_record_split"],
+            "note": "Unsigned provenance; hashes detect accidental changes, not malicious changes to the manifest.",
+        }
+        provenance_bytes = (json.dumps(provenance, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        (stored_dir / "provenance.json").write_bytes(provenance_bytes)
+        validation = report.to_dict()
+        validation["provenance_sha256"] = hashlib.sha256(provenance_bytes).hexdigest()
         record = {
             "id": ds_id,
             "project_id": project_id,
@@ -220,10 +231,11 @@ class DatasetManager:
             "sha256": sha,
             "license": license_name,
             "record_count": len(deduped),
-            "validation": report.to_dict(),
+            "validation": validation,
             "splits": {"train": len(train_recs), "val": len(val_recs), "test": len(test_recs)},
             "tags": tags or [],
             "created_at": now,
+            "provenance": provenance,
         }
         self._db.upsert_row(
             "datasets",
@@ -237,7 +249,7 @@ class DatasetManager:
                 "sha256": sha,
                 "license": license_name,
                 "record_count": len(deduped),
-                "validation_json": json.dumps(report.to_dict(), ensure_ascii=False),
+                "validation_json": json.dumps(validation, ensure_ascii=False),
                 "splits_json": json.dumps(record["splits"], ensure_ascii=False),
                 "tags_json": json.dumps(tags or [], ensure_ascii=False),
                 "created_at": now,
@@ -264,10 +276,30 @@ class DatasetManager:
             seed=seed,
         )
 
+    @staticmethod
+    def _load_provenance(stored_path: str) -> Optional[Dict[str, Any]]:
+        path = Path(stored_path).parent / "provenance.json"
+        if not path.exists():
+            return None  # Legacy datasets remain readable; original provenance is unknown.
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or data.get("schema_version") != 1:
+                raise ValueError("Unsupported dataset provenance")
+            return data
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError("Dataset provenance is unreadable") from exc
+
     def get_dataset(self, dataset_id: str) -> Dict[str, Any]:
         row = self._db.query_one("SELECT * FROM datasets WHERE id = ?", (dataset_id,))
         if not row:
             raise KeyError(f"Dataset not found: {dataset_id}")
+        validation = json.loads(row["validation_json"] or "{}")
+        provenance = self._load_provenance(row["stored_path"])
+        expected = validation.get("provenance_sha256")
+        if expected:
+            path = Path(row["stored_path"]).parent / "provenance.json"
+            if provenance is None or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                raise ValueError("Dataset provenance integrity check failed")
         return {
             "id": row["id"],
             "project_id": row["project_id"],
@@ -278,16 +310,38 @@ class DatasetManager:
             "sha256": row["sha256"],
             "license": row["license"],
             "record_count": row["record_count"],
-            "validation": json.loads(row["validation_json"] or "{}"),
+            "validation": validation,
             "splits": json.loads(row["splits_json"] or "{}"),
             "tags": json.loads(row["tags_json"] or "[]"),
             "created_at": row["created_at"],
+            "provenance": provenance,
         }
+
+    @staticmethod
+    def validate_training_splits(splits: Dict[str, List[str]]) -> None:
+        """Fail closed for missing validation or normalized cross-split leakage."""
+        for name in ("train", "val", "test"):
+            if not isinstance(splits.get(name), list) or any(not isinstance(x, str) or not x.strip() for x in splits[name]):
+                raise ValueError(f"Invalid {name} split")
+        if not splits["train"] or not splits["val"]:
+            raise ValueError("Training requires separate nonempty train and validation splits")
+        sets = [{_normalize_record(x) for x in splits[name]} for name in ("train", "val", "test")]
+        if sets[0] & sets[1] or sets[0] & sets[2] or sets[1] & sets[2]:
+            raise ValueError("Dataset contains normalized records shared across splits")
 
     def load_splits(self, dataset_id: str) -> Dict[str, List[str]]:
         ds = self.get_dataset(dataset_id)
         splits_file = Path(ds["stored_path"]).parent / "splits.json"
-        return json.loads(splits_file.read_text(encoding="utf-8"))
+        split_bytes = splits_file.read_bytes()
+        provenance = ds["provenance"]
+        if provenance is not None:
+            actual = hashlib.sha256(split_bytes).hexdigest()
+            if actual != provenance.get("split_sha256"):
+                raise ValueError("Dataset split integrity check failed; refusing to use altered splits")
+            clean_hash = hashlib.sha256(Path(ds["stored_path"]).read_bytes()).hexdigest()
+            if clean_hash != provenance.get("clean_sha256") or clean_hash != ds["sha256"]:
+                raise ValueError("Dataset content integrity check failed; refusing to use altered data")
+        return json.loads(split_bytes)
 
     def list_datasets(self, project_id: str = "") -> List[Dict[str, Any]]:
         if project_id:

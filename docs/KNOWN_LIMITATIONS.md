@@ -70,3 +70,9 @@ See [AUTOMATIC_DEVICE_SELECTION.md](AUTOMATIC_DEVICE_SELECTION.md). Desktop prob
 ## Experimental HF training
 
 Only a limited offline CPU/safetensors causal-LM subset is supported, not all HF models. No Android, GPU, frozen-build, sharded-weight, pickle or LoRA support. RSS polling is not a hard cap; no real Hub model has been tested. The resulting checkpoint is not integrated into the existing inference engine. See [HF_FINETUNING.md](HF_FINETUNING.md).
+
+## Master prompt desktop work (initial phases)
+
+See [MASTER_PROMPT_AUDIT_2026-11-29.md](MASTER_PROMPT_AUDIT_2026-11-29.md), [PROVIDER_HUB.md](PROVIDER_HUB.md), and [DATASET_PROVENANCE.md](DATASET_PROVENANCE.md). Most target features, including LoRA/QLoRA, comprehensive quantization, provider-specific training APIs and premium UI, remain unimplemented. Provider domain resolution can still enable SSRF; API authentication is incomplete. Legacy datasets have no verifiable provenance. HF background job cancellation and failure mapping are tested with mock outcomes, not a real training subprocess in this environment.
+
+Research architecture selection now uses validation rather than the held-out test split. General evaluation retains its legacy test-first behavior, so do not use that default for model selection. TaskManager can report `cancelled` with stage `cancelling` before a worker exits, and cancellation near completion can race with completion; callers must not interpret the initial cancellation response as proof that the worker has stopped. The Android build workflow is now manual-only; the legacy tag/manual release workflow still includes Android and must not be triggered for this desktop-only work.
