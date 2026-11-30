@@ -91,6 +91,7 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "RUF"]
+ignore = ["RUF001"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["S101"]
@@ -102,6 +103,23 @@ warn_return_any = true
 warn_unused_configs = true
 mypy_path = "src"
 packages = ["modelforge"]
+
+[[tool.mypy.overrides]]
+module = [
+  "datasets",
+  "datasets.*",
+  "evaluate",
+  "evaluate.*",
+  "sklearn",
+  "sklearn.*",
+  "unsloth",
+  "unsloth.*",
+  "vllm",
+  "vllm.*",
+  "llama_cpp",
+  "llama_cpp.*",
+]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

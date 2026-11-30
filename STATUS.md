@@ -15,7 +15,7 @@
 | `modelforge.cli` | `beta` | `typer`, `rich` | Cross-platform | CLI `modelforge` (`doctor`, `serve`, `train`, `version`) |
 | `modelforge.core.training.unsloth_trainer` | `experimental` | `unsloth` (`[gpu]`), `trl`, `peft`, `bitsandbytes` | Linux / Windows (NVIDIA CUDA GPU) | Обёртка над Unsloth + ленивый импорт и проверка CUDA |
 | `modelforge.core.training.hf_trainer` | `beta` | `transformers`, `trl`, `peft`, `accelerate` | CPU / GPU | Стандартный Hugging Face + PEFT + TRL SFTTrainer контур |
-| `modelforge.core.datasets` | `planned` | `datasets` | Cross-platform | Загрузка и кэширование датасетов |
+| `modelforge.core.datasets` | `beta` | `datasets` | Cross-platform | Загрузка и предпросмотр датасетов (JSONL/JSON/CSV/Parquet/HF Hub) |
 | `modelforge.core.inference` | `planned` | `vllm` (`[vllm]`), `llama-cpp-python` (`[llama-cpp]`), Ollama | GPU / CPU / Edge | Внешние движки инференса |
 | `modelforge.core.evaluation` | `planned` | `evaluate`, `scikit-learn` | Cross-platform | Метрики оценки моделей |
 | `modelforge.agents` | `planned` | `langchain`, `mcp` | Cross-platform | Агентная оркестрация и MCP-клиент |
