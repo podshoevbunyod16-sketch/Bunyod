@@ -11,7 +11,7 @@
 | `modelforge` (пакет) | `beta` | Python >= 3.11 | Linux / macOS / Windows | Базовый каркас пакета и метаданные версии |
 | CI Pipeline (`.github/workflows/ci.yml`) | `stable` | `uv`, `ruff`, `mypy`, `pytest`, `bandit`, `pip-audit` | Ubuntu (`ubuntu-latest`, Python 3.11 & 3.12) | Проверки качества, типизации, тестов и безопасности |
 | `modelforge.config` & `modelforge.logging` | `beta` | `pydantic-settings`, `structlog` | Cross-platform | Конфигурация через `.env` и структурированные логи |
-| `modelforge.api` | `beta` | `fastapi`, `uvicorn` | Cross-platform | REST API и `/health` endpoint |
+| `modelforge.api` | `beta` | `fastapi`, `uvicorn` | Cross-platform | REST API (`/health`, `/api/v1/training`, `/models`, `/datasets`, `/inference`) |
 | `modelforge.cli` | `beta` | `typer`, `rich` | Cross-platform | CLI `modelforge` (`doctor`, `serve`, `train`, `version`) |
 | `modelforge.core.training.unsloth_trainer` | `experimental` | `unsloth` (`[gpu]`), `trl`, `peft`, `bitsandbytes` | Linux / Windows (NVIDIA CUDA GPU) | Обёртка над Unsloth + ленивый импорт и проверка CUDA |
 | `modelforge.core.training.hf_trainer` | `beta` | `transformers`, `trl`, `peft`, `accelerate` | CPU / GPU | Стандартный Hugging Face + PEFT + TRL SFTTrainer контур |

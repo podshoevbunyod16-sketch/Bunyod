@@ -12,7 +12,14 @@ from pydantic import BaseModel
 
 from modelforge import __version__
 from modelforge.api.deps import get_settings_dep
+from modelforge.api.routes import (
+    datasets_router,
+    inference_router,
+    models_router,
+    training_router,
+)
 from modelforge.config import Settings, get_settings
+from modelforge.db.session import init_db
 from modelforge.logging import configure_logging, get_logger
 
 
@@ -27,9 +34,10 @@ class HealthResponse(BaseModel):
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Initialize structured logging and lifecycle hooks."""
+    """Initialize structured logging, database schema, and lifecycle hooks."""
     settings = get_settings()
     configure_logging(log_level=settings.log_level, json_logs=settings.log_json)
+    init_db(settings.database_url)
     logger = get_logger("modelforge.api")
     logger.info("api_startup", env=settings.env, version=__version__)
     yield
@@ -67,6 +75,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             version=__version__,
             environment=current_settings.env,
         )
+
+    application.include_router(training_router, prefix="/api/v1")
+    application.include_router(models_router, prefix="/api/v1")
+    application.include_router(datasets_router, prefix="/api/v1")
+    application.include_router(inference_router, prefix="/api/v1")
 
     return application
 

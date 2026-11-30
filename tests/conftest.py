@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from modelforge.api.main import create_app
 from modelforge.config import Settings, clear_settings_cache
+from modelforge.db.session import clear_engine_cache
 
 
 @pytest.fixture()
@@ -21,8 +22,10 @@ def isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterat
     monkeypatch.setenv("MODELFORGE_WORKSPACE_DIR", str(tmp_path / "workspace"))
     monkeypatch.setenv("MODELFORGE_LOG_LEVEL", "DEBUG")
     clear_settings_cache()
+    clear_engine_cache()
     settings = Settings()
     yield settings
+    clear_engine_cache()
     clear_settings_cache()
 
 
