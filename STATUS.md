@@ -21,4 +21,4 @@
 | `modelforge.agents` | `beta` | `langchain`, `mcp` | Cross-platform | Клиент официального MCP SDK и схемы для LangChain |
 | `modelforge.db` | `beta` | `sqlmodel`, `alembic` | Cross-platform | Модели БД (`Project`, `TrainingJob`, `ModelRecord`, `DatasetRecord`) и миграции Alembic |
 | `modelforge.security.sandbox` | `beta` | Docker / Firejail / nsjail | Linux (Docker — cross-platform) | Изоляция выполнения кода без небезопасных fallback |
-| `web/` (Web Studio) | `planned` | Next.js 14, TypeScript, Tailwind CSS | Browser | Интерфейс студии обучения |
+| `web/` (Web Studio) | `beta` | Next.js 14, TypeScript, Tailwind CSS, TanStack Query, Zod | Browser (PWA) | Студия запуска обучения, просмотра датасетов и инференса |
