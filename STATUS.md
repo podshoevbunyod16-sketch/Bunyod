@@ -16,9 +16,9 @@
 | `modelforge.core.training.unsloth_trainer` | `experimental` | `unsloth` (`[gpu]`), `trl`, `peft`, `bitsandbytes` | Linux / Windows (NVIDIA CUDA GPU) | Обёртка над Unsloth + ленивый импорт и проверка CUDA |
 | `modelforge.core.training.hf_trainer` | `beta` | `transformers`, `trl`, `peft`, `accelerate` | CPU / GPU | Стандартный Hugging Face + PEFT + TRL SFTTrainer контур |
 | `modelforge.core.datasets` | `beta` | `datasets` | Cross-platform | Загрузка и предпросмотр датасетов (JSONL/JSON/CSV/Parquet/HF Hub) |
-| `modelforge.core.inference` | `planned` | `vllm` (`[vllm]`), `llama-cpp-python` (`[llama-cpp]`), Ollama | GPU / CPU / Edge | Внешние движки инференса |
-| `modelforge.core.evaluation` | `planned` | `evaluate`, `scikit-learn` | Cross-platform | Метрики оценки моделей |
-| `modelforge.agents` | `planned` | `langchain`, `mcp` | Cross-platform | Агентная оркестрация и MCP-клиент |
+| `modelforge.core.inference` | `beta` | `vllm` (`[vllm]`), `llama-cpp-python` (`[llama-cpp]`), Ollama | GPU / CPU / Edge | Адаптеры для vLLM, llama-cpp-python и Ollama |
+| `modelforge.core.evaluation` | `beta` | `evaluate`, `scikit-learn` | Cross-platform | Метрики оценки (`evaluate`, `scikit-learn`, perplexity) |
+| `modelforge.agents` | `beta` | `langchain`, `mcp` | Cross-platform | Клиент официального MCP SDK и схемы для LangChain |
 | `modelforge.db` | `beta` | `sqlmodel`, `alembic` | Cross-platform | Модели БД (`Project`, `TrainingJob`, `ModelRecord`, `DatasetRecord`) и миграции Alembic |
 | `modelforge.security.sandbox` | `beta` | Docker / Firejail / nsjail | Linux (Docker — cross-platform) | Изоляция выполнения кода без небезопасных fallback |
 | `web/` (Web Studio) | `planned` | Next.js 14, TypeScript, Tailwind CSS | Browser | Интерфейс студии обучения |
