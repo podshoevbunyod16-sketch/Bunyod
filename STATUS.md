@@ -19,6 +19,6 @@
 | `modelforge.core.inference` | `planned` | `vllm` (`[vllm]`), `llama-cpp-python` (`[llama-cpp]`), Ollama | GPU / CPU / Edge | Внешние движки инференса |
 | `modelforge.core.evaluation` | `planned` | `evaluate`, `scikit-learn` | Cross-platform | Метрики оценки моделей |
 | `modelforge.agents` | `planned` | `langchain`, `mcp` | Cross-platform | Агентная оркестрация и MCP-клиент |
-| `modelforge.db` | `planned` | `sqlmodel`, `alembic` | Cross-platform | БД и миграции |
+| `modelforge.db` | `beta` | `sqlmodel`, `alembic` | Cross-platform | Модели БД (`Project`, `TrainingJob`, `ModelRecord`, `DatasetRecord`) и миграции Alembic |
 | `modelforge.security.sandbox` | `planned` | Docker / Firejail / nsjail | Linux (Docker — cross-platform) | Изоляция выполнения кода |
 | `web/` (Web Studio) | `planned` | Next.js 14, TypeScript, Tailwind CSS | Browser | Интерфейс студии обучения |
