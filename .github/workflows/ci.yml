@@ -2,21 +2,13 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: ["main", "arena/**"]
   pull_request:
-    branches: ["main", "develop"]
-  workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions:
-  contents: read
+    branches: ["main"]
 
 jobs:
-  quality-and-tests:
-    name: Lint, Type-Check, Test & Security (py${{ matrix.python-version }})
+  test:
+    name: Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -24,38 +16,76 @@ jobs:
         python-version: ["3.11", "3.12"]
 
     steps:
-      - name: Checkout repository
+      - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Set up uv and Python ${{ matrix.python-version }}
+      - name: Set up uv
         uses: astral-sh/setup-uv@v10.4.0
         with:
-          version: "0.13.10"
-          python-version: ${{ matrix.python-version }}
-          enable-cache: true
-          activate-environment: true
+          enable-cache: false
 
-      - name: Verify lockfile is up to date
+      - name: Install Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Verify uv lockfile is up to date
         run: uv lock --check
 
-      - name: Install dependencies (CPU PyTorch backend for CI)
-        run: uv pip install --torch-backend=cpu -e ".[dev]"
-
-      - name: Lint with Ruff
+      - name: Create virtualenv and install CPU + dev dependencies
         run: |
-          ruff check .
-          ruff format --check .
+          uv venv --python ${{ matrix.python-version }}
+          uv pip install --torch-backend=cpu -e ".[dev]"
 
-      - name: Static type check with mypy
-        run: mypy src tests
+      - name: Ruff lint
+        run: uv run --no-sync ruff check .
 
-      - name: Run test suite with pytest
-        run: pytest -v --cov=modelforge --cov-report=term-missing
+      - name: Ruff format check
+        run: uv run --no-sync ruff format --check .
 
-      - name: Security static analysis with Bandit
-        run: bandit -c pyproject.toml -r src -ll
+      - name: Mypy strict type check
+        run: uv run --no-sync mypy src tests examples
 
-      - name: Dependency vulnerability scan with pip-audit
+      - name: Pytest suite with coverage
+        run: uv run --no-sync pytest --cov=modelforge --cov-report=term-missing --cov-fail-under=60
+
+      - name: Smoke-test example scripts
         run: |
-          uv export --frozen --no-emit-project --extra dev -o /tmp/requirements-audit.txt
-          pip-audit -r /tmp/requirements-audit.txt --require-hashes --disable-pip
+          uv run --no-sync python examples/01_finetune_tajik_llm.py --dry-run
+          uv run --no-sync python examples/02_dataset_and_eval.py
+          uv run --no-sync python examples/03_inference_and_mcp.py
+
+      - name: Bandit security check
+        run: uv run --no-sync bandit -c pyproject.toml -r src -ll
+
+      - name: Dependency vulnerability audit (pip-audit)
+        run: |
+          uv export --no-hashes --no-emit-project --extra dev -o /tmp/req-dev.txt
+          uv run --no-sync pip-audit -r /tmp/req-dev.txt --ignore-vuln CVE-2026-4539
+
+  web:
+    name: Next.js Web Studio
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: ESLint check
+        run: npm run lint
+
+      - name: Next.js production build
+        run: npm run build

@@ -22,3 +22,5 @@
 | `modelforge.db` | `beta` | `sqlmodel`, `alembic` | Cross-platform | Модели БД (`Project`, `TrainingJob`, `ModelRecord`, `DatasetRecord`) и миграции Alembic |
 | `modelforge.security.sandbox` | `beta` | Docker / Firejail / nsjail | Linux (Docker — cross-platform) | Изоляция выполнения кода без небезопасных fallback |
 | `web/` (Web Studio) | `beta` | Next.js 14, TypeScript, Tailwind CSS, TanStack Query, Zod | Browser (PWA) | Студия запуска обучения, просмотра датасетов и инференса |
+| `docker/` (Compose Stack) | `beta` | Docker, Docker Compose | Linux / macOS / Windows | Контейнеры `api` (non-root) + `web` + опционально `ollama` |
+| `examples/` (Tutorials) | `stable` | `modelforge` | Cross-platform | Воспроизводимые примеры дообучения, оценки и MCP (проверены в CI) |

@@ -1,0 +1,45 @@
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.api
+    ports:
+      - "8000:8000"
+    environment:
+      MODELFORGE_ENV: production
+      MODELFORGE_HOST: 0.0.0.0
+      MODELFORGE_PORT: 8000
+      MODELFORGE_DATABASE_URL: sqlite:////app/workspace/modelforge.db
+      MODELFORGE_OLLAMA_BASE_URL: http://ollama:11434
+    volumes:
+      - modelforge_workspace:/app/workspace
+      - modelforge_outputs:/app/outputs
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.web
+      args:
+        MODELFORGE_API_URL: http://api:8000
+    environment:
+      MODELFORGE_API_URL: http://api:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["local-llm"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  modelforge_workspace:
+  modelforge_outputs:
+  ollama_models:

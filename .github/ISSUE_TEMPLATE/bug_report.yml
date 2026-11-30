@@ -1,0 +1,26 @@
+name: Bug Report
+description: Report a reproducible bug in ModelForge AI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the unexpected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact CLI/API commands or code snippet.
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: Output of `uv run modelforge doctor`, OS, Python version, and GPU/CUDA details (if applicable).
+    validations:
+      required: true

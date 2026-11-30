@@ -1,0 +1,25 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.8
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v1.19.1
+    hooks:
+      - id: mypy
+        args: [--strict, src]
+        additional_dependencies:
+          - pydantic>=2.10.0
+          - pydantic-settings>=2.8.0
+          - sqlmodel>=0.0.22
+          - fastapi>=0.115.0
+          - typer>=0.15.0
+          - structlog>=25.1.0
+  - repo: https://github.com/PyCQA/bandit
+    rev: 1.9.4
+    hooks:
+      - id: bandit
+        args: [-c, pyproject.toml, -r, src, -ll]
+        additional_dependencies: ["bandit[toml]"]

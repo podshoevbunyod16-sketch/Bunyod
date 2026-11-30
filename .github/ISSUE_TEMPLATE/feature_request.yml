@@ -1,0 +1,19 @@
+name: Feature Request
+description: Propose a capability or improvement for ModelForge AI
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Describe the use case and expected outcome.
+    validations:
+      required: true
+  - type: textarea
+    id: ecosystem
+    attributes:
+      label: Upstream library or standard
+      description: Which proven library or protocol (e.g., Unsloth, TRL, vLLM, MCP) should power this?
+    validations:
+      required: false
