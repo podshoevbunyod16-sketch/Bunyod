@@ -2,12 +2,27 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 from typer.testing import CliRunner
 
 from modelforge import __version__
 from modelforge.cli.main import app
 
 runner = CliRunner()
+
+
+def test_cli_module_entrypoint() -> None:
+    """`python -m modelforge.cli --help` exits cleanly."""
+    proc = subprocess.run(
+        [sys.executable, "-m", "modelforge.cli", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert "ModelForge AI" in proc.stdout
 
 
 def test_cli_help() -> None:

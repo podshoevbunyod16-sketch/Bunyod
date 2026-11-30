@@ -1,0 +1,10 @@
+site_name: ModelForge AI
+site_description: Production LLM fine-tuning, evaluation, inference, and MCP platform
+repo_url: https://github.com/podshoevbunyod16-sketch/Bunyod
+theme:
+  name: readthedocs
+nav:
+  - Home: index.md
+  - Getting Started: getting-started.md
+  - Architecture: architecture.md
+  - Limitations: limitations.md
