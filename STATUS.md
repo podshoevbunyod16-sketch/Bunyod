@@ -12,7 +12,7 @@
 | CI Pipeline (`.github/workflows/ci.yml`) | `stable` | `uv`, `ruff`, `mypy`, `pytest`, `bandit`, `pip-audit` | Ubuntu (`ubuntu-latest`, Python 3.11 & 3.12) | Проверки качества, типизации, тестов и безопасности |
 | `modelforge.config` & `modelforge.logging` | `beta` | `pydantic-settings`, `structlog` | Cross-platform | Конфигурация через `.env` и структурированные логи |
 | `modelforge.api` | `beta` | `fastapi`, `uvicorn` | Cross-platform | REST API и `/health` endpoint |
-| `modelforge.cli` | `planned` | `typer`, `rich` | Cross-platform | CLI `modelforge` |
+| `modelforge.cli` | `beta` | `typer`, `rich` | Cross-platform | CLI `modelforge` (`doctor`, `serve`, `train`, `version`) |
 | `modelforge.core.training.unsloth_trainer` | `planned` | `unsloth` (`[gpu]`), `trl`, `peft`, `bitsandbytes` | Linux / Windows (NVIDIA CUDA GPU) | Требует GPU для реального обучения |
 | `modelforge.core.training.hf_trainer` | `planned` | `transformers`, `trl`, `peft`, `accelerate` | CPU / GPU | Стандартный Hugging Face контур |
 | `modelforge.core.datasets` | `planned` | `datasets` | Cross-platform | Загрузка и кэширование датасетов |
