@@ -13,8 +13,8 @@
 | `modelforge.config` & `modelforge.logging` | `beta` | `pydantic-settings`, `structlog` | Cross-platform | Конфигурация через `.env` и структурированные логи |
 | `modelforge.api` | `beta` | `fastapi`, `uvicorn` | Cross-platform | REST API и `/health` endpoint |
 | `modelforge.cli` | `beta` | `typer`, `rich` | Cross-platform | CLI `modelforge` (`doctor`, `serve`, `train`, `version`) |
-| `modelforge.core.training.unsloth_trainer` | `planned` | `unsloth` (`[gpu]`), `trl`, `peft`, `bitsandbytes` | Linux / Windows (NVIDIA CUDA GPU) | Требует GPU для реального обучения |
-| `modelforge.core.training.hf_trainer` | `planned` | `transformers`, `trl`, `peft`, `accelerate` | CPU / GPU | Стандартный Hugging Face контур |
+| `modelforge.core.training.unsloth_trainer` | `experimental` | `unsloth` (`[gpu]`), `trl`, `peft`, `bitsandbytes` | Linux / Windows (NVIDIA CUDA GPU) | Обёртка над Unsloth + ленивый импорт и проверка CUDA |
+| `modelforge.core.training.hf_trainer` | `beta` | `transformers`, `trl`, `peft`, `accelerate` | CPU / GPU | Стандартный Hugging Face + PEFT + TRL SFTTrainer контур |
 | `modelforge.core.datasets` | `planned` | `datasets` | Cross-platform | Загрузка и кэширование датасетов |
 | `modelforge.core.inference` | `planned` | `vllm` (`[vllm]`), `llama-cpp-python` (`[llama-cpp]`), Ollama | GPU / CPU / Edge | Внешние движки инференса |
 | `modelforge.core.evaluation` | `planned` | `evaluate`, `scikit-learn` | Cross-platform | Метрики оценки моделей |
