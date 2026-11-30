@@ -20,5 +20,5 @@
 | `modelforge.core.evaluation` | `planned` | `evaluate`, `scikit-learn` | Cross-platform | Метрики оценки моделей |
 | `modelforge.agents` | `planned` | `langchain`, `mcp` | Cross-platform | Агентная оркестрация и MCP-клиент |
 | `modelforge.db` | `beta` | `sqlmodel`, `alembic` | Cross-platform | Модели БД (`Project`, `TrainingJob`, `ModelRecord`, `DatasetRecord`) и миграции Alembic |
-| `modelforge.security.sandbox` | `planned` | Docker / Firejail / nsjail | Linux (Docker — cross-platform) | Изоляция выполнения кода |
+| `modelforge.security.sandbox` | `beta` | Docker / Firejail / nsjail | Linux (Docker — cross-platform) | Изоляция выполнения кода без небезопасных fallback |
 | `web/` (Web Studio) | `planned` | Next.js 14, TypeScript, Tailwind CSS | Browser | Интерфейс студии обучения |
